@@ -182,6 +182,43 @@ function test_streams(l::Launch)
     end
 end
 
+# A function, which could keep state, in front of a kernel that collects parts of
+# two vectors in a list. ReactiveKernels gives such a kernel Julia's own arrays
+# on a processor, and runs it in the chain's storage on a card. There the copy of
+# a part is in the storage too.
+passed(index) = index
+ReactiveKernels.@traceable function sum_of_parts(a, b, same, index)
+    parts = [x[1:end] for x in (a, same ? a : b)]
+    own = copy(parts[1])
+    sum(own) + length(parts[2]) + index
+end
+@kernel gathered(a::Vector{Float64}, b::Vector{Float64}, same::Bool, index::Int) = begin
+    total = sum_of_parts(a, b, same, index)
+end
+
+const GATHERERS = [(; a=fill(float(s), 200), b=fill(-1.0, 200), same=isodd(s), index=s, total=0.0) for s in 1:CHAINS]
+
+function gathering()
+    names = (:a, :b, :same, :index)
+    gather = PureKernel(gathered; have=names, want=:total)
+    graph = MethodGraph(Quantity[Quantity(n) for n in (names..., :total)])
+    pass = BlackBoxKernel(:pass; native=NativeBinding(passed))
+    resolve_method(MethodSpec(graph, Sequence(Transition(:index, pass, (:index,)), Transition(:total, gather, names)));
+        valid=names, outputs=(:total,))
+end
+gatherer(l::Launch; options...) = prepare_device(gathering(), first(GATHERERS);
+    chains=CHAINS, bindings=(; pass=passed), l.options..., options...)
+
+# With the storage of a processor every chain on a card would fail.
+function test_parts_in_a_list(l::Launch)
+    @testset "parts of two vectors in a list find storage on $(l.name)" begin
+        inputs = there(l, stacked([Base.structdiff(c, (; total=0)) for c in GATHERERS]))
+        results = there(l, (; total=fill(NaN, CHAINS)))
+        @test here(transition!(gatherer(l), results, inputs)) == zeros(Int, CHAINS)
+        @test here(results.total) == [200.0 * s + 200 + s for s in 1:CHAINS]
+    end
+end
+
 # For a launch that compiles the kernel as for a graphics card. There the chain
 # that throws has the number -9, and the others have their results.
 function test_thrown_error(l::Launch)

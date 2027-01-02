@@ -585,6 +585,16 @@ end
     @test isequal(ReactiveKernelMethods._sibling_medians([3.0], [1.0]), [NaN])
 end
 
+@testset "the stored dense module refuses a depth limit above the levels of its state" begin
+    python = get(ENV, "RK_JAX_PYTHON", "")
+    if isempty(python)
+        @test_skip "set RK_JAX_PYTHON to write a depth limit into a state of the stored module"
+    else
+        said = read(setenv(`$python $(joinpath(@__DIR__, "depth_room.py"))`, merge(ENV, Dict("JAX_PLATFORMS" => "cpu"))), String)
+        @test endswith(said, "ok\n")
+    end
+end
+
 @testset "the emitted JAX admission judges the scripted chains the same" begin
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)

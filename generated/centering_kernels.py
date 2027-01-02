@@ -362,7 +362,7 @@ def _build_kernel_6():
 
     def _rk_sqrt(x):
         zero = x == 0
-        return jnp.where(zero, jax.lax.stop_gradient(x), jnp.sqrt(jnp.where(zero, 1, x)))
+        return jnp.where(zero, jnp.sign(x), jnp.sqrt(jnp.where(zero, 1, x)))
 
 
     def _candidate_losses(acc: ArrayLike, variance_weight: ArrayLike) -> jax.Array:

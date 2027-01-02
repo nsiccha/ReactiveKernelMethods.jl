@@ -107,6 +107,39 @@ function check_streaming(prefix, ad_backend)
     @test rand(copy(saved.run.rng), UInt64, 64) == rand(copy(native.run.rng), UInt64, 64)
 end
 
+# Two correlated coefficients per subject, so that centering moves a block of
+# two cells by a learned correlation. The second window brings four subjects
+# back with their saved conditionals and controls, and one that is new.
+function correlated_model(data)
+    @brm data begin
+        sigma ~ Exponential(1)
+        mu ~ 1 + x + (1 + x | p | subject)
+        y .~ Normal.(mu, sigma)
+    end
+end
+
+function check_correlated(ad_backend)
+    rng = Xoshiro(1)
+    data = (; subject=repeat(["s$i" for i in 1:5], inner=4), x=randn(rng, 20), y=randn(rng, 20))
+    options = (; ad_backend, subject_group=:subject, batch_size=3, stop_after=4, ndraws=0, threads=1)
+    function compare(cpu, gpu)
+        @test gpu.diagnostics.execution.device === :gpu
+        native, saved = brm_svi_optimizer_checkpoint.((cpu, gpu))
+        @test saved.run.iteration == 4
+        compare_state(saved.run, native.run)
+    end
+    fit(device) = brm_svi_fit(RKBRMI(correlated_model(data)); device, options...,
+        centering=BRM.LearnedCentering(; delay=false), rng=Xoshiro(3))
+    cpu = fit(:cpu)
+    compare(cpu, fit(:gpu))
+    prior = brm_svi_checkpoint(cpu)
+    @test all(u -> count(isfinite, u.centering) == 2, values(prior.units))
+    later = merge(data, (; subject=replace(data.subject, "s1" => "s9")))
+    @test haskey(prior.units, "s2") && !haskey(prior.units, "s9")
+    window(device) = brm_svi_fit(prior, correlated_model(later); device, options..., rng=Xoshiro(4))
+    compare(window(:cpu), window(:gpu))
+end
+
 # Two co-located stations share the states at times 0 and 1. Their
 # remaining states and those of the other stations are local.
 function field_model(seed=502; omit=nothing)
@@ -179,7 +212,20 @@ function check_fields(ad_backend; learned=false)
     @test rand(copy(saved.run.rng), UInt64, 64) == rand(copy(native.run.rng), UInt64, 64)
 end
 
-function check()
+# The fits with the hand-written station term, which a fit takes by default, or
+# with the generated one. A learned field sweep has the hand-written term only.
+function check(; generated=false)
+    chosen = Base.get_extension(ReactiveKernelMethods, :ReactiveKernelMethodsBRMPythonCallExt)._SVI_GENERATED_TERMS
+    before = chosen[]
+    chosen[] = generated
+    try
+        check_fits(; learned_fields=!generated)
+    finally
+        chosen[] = before
+    end
+end
+
+function check_fits(; learned_fields)
     g = repeat(1:5, inner=6)
     data = (; g, y=repeat([-0.5, 0.4, 0.7, 1.6, 2.0], inner=6) + 0.2randn(Xoshiro(17), 30))
     rk = RKBRMI(station_model(data))
@@ -187,8 +233,11 @@ function check()
     @testset "GPU packed field draws, fit and resume" begin
         check_fields(ad_backend)
     end
-    @testset "GPU learned field centering, neighbors and retained owner" begin
+    learned_fields && @testset "GPU learned field centering, neighbors and retained owner" begin
         check_fields(ad_backend; learned=true)
+    end
+    @testset "GPU correlated coefficients and a second window" begin
+        check_correlated(ad_backend)
     end
     for dense_limit in (64, 0)
         prefix = brm_svi_fit(rk; device=:cpu, ad_backend, subject_group=:g,
@@ -232,7 +281,9 @@ end
 
 @testset "BRM station GPU optimizer checkpoints and Julia callbacks" begin
     if haskey(ENV, "RKM_GPU_TESTS")
-        check()
+        @testset "$(generated ? "generated" : "hand-written") station term" for generated in (false, true)
+            check(; generated)
+        end
     else
         @test_skip "set RKM_GPU_TESTS to run on CUDA"
     end

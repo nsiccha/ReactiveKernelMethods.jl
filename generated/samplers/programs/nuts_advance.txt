@@ -1,4 +1,4 @@
-scheduled program: 189 instructions
+scheduled program: 190 instructions
   inputs: position, inverse_mass, control, step_size, max_depth, divergence_threshold, variates,
       transition, in_transition, momentum, num_doublings, turning, energy0, left_position,
       left_momentum, left_logdensity, left_gradient, right_position, right_momentum,
@@ -16,74 +16,77 @@ scheduled program: 189 instructions
       candidate_energy, num_joined, path_first, path_last, path_rho, pending_first, pending_last,
       pending_rho
   holds at entry: max_depth in 1:62
+  holds at entry: size(pending_first, 1) >= max_depth
+  holds at entry: size(pending_last, 1) >= max_depth
+  holds at entry: size(pending_rho, 1) >= max_depth
   call sites: key 1, forward 3, subtree_key 3, choice_key 3, signed_step 3, (momentum0, tree_key) 1,
-      velocity 3, energy 2, weight 2, sum_log_accept 2, half_weight 2, half_accept 2, half_size 2,
-      momentum 2, position 1, eval() 1, gradient 1, n_states 1, logdensity 1, energy_error 2,
-      unusable 1, log_accept 1, diverged 1, #condition1 1, probability 2, take 2, #condition2 1,
-      waiting_first 1, waiting_last 1, waiting_rho 1, #velocity_of_79_result 1,
-      #velocity_of_81_result 1, #join_93_rho 1, #turns_94_result 1, #only_saves_work1 1,
-      #join_93_argument 1, #turns_98_result 1, #join_93_argument_2 1, #turns_101_result 1,
-      #join_93_turned 1, height 1, pending_first 1, pending_last 1, pending_rho 1, leaf 1,
-      #condition3 1, #condition4 1, log_switch 1, num_joined 1, half_first 1, half_last 1,
-      half_rho 1, #velocity_of_120_result 1, #velocity_of_122_result 1, #velocity_of_134_result 1,
-      #velocity_of_136_result 1, #join_148_rho 1, #turns_149_result 1, #only_saves_work2 1,
-      #join_148_argument 1, #turns_153_result 1, #join_148_argument_2 1, #turns_156_result 1,
-      #join_148_turned 1, #velocity_of_177_result 1, #velocity_of_179_result 1,
-      #velocity_of_191_result 1, #velocity_of_193_result 1, #join_205_rho 1, #turns_206_result 1,
-      #only_saves_work3 1, #join_205_argument 1, #turns_210_result 1, #join_205_argument_2 1,
-      #turns_213_result 1, #join_205_turned 1, num_doublings 1, expanding 1, acceptance_rate 1
+      velocity 3, energy 2, without_density 1, energy0 1, weight 2, sum_log_accept 2, half_weight 2,
+      half_accept 2, half_size 2, momentum 2, position 1, eval() 1, gradient 1, n_states 1,
+      logdensity 1, energy_error 2, unusable 1, log_accept 1, diverged 1, #condition1 1,
+      probability 2, take 2, #condition2 1, waiting_first 1, waiting_last 1, waiting_rho 1,
+      #velocity_of_80_result 1, #velocity_of_82_result 1, #join_94_rho 1, #turns_95_result 1,
+      #only_saves_work1 1, #join_94_argument 1, #turns_99_result 1, #join_94_argument_2 1,
+      #turns_102_result 1, #join_94_turned 1, height 1, pending_first 1, pending_last 1,
+      pending_rho 1, leaf 1, #condition3 1, #condition4 1, log_switch 1, num_joined 1, half_first 1,
+      half_last 1, half_rho 1, #velocity_of_121_result 1, #velocity_of_123_result 1,
+      #velocity_of_135_result 1, #velocity_of_137_result 1, #join_149_rho 1, #turns_150_result 1,
+      #only_saves_work2 1, #join_149_argument 1, #turns_154_result 1, #join_149_argument_2 1,
+      #turns_157_result 1, #join_149_turned 1, #velocity_of_178_result 1, #velocity_of_180_result 1,
+      #velocity_of_192_result 1, #velocity_of_194_result 1, #join_206_rho 1, #turns_207_result 1,
+      #only_saves_work3 1, #join_206_argument 1, #turns_211_result 1, #join_206_argument_2 1,
+      #turns_214_result 1, #join_206_turned 1, num_doublings 1, expanding 1, acceptance_rate 1
 
 quantities
   stored: key, position, inverse_mass, control, step_size, max_depth, divergence_threshold,
       variates, transition, in_transition, momentum, num_doublings, diverged, turning, tree_key,
-      forward, subtree_key, choice_key, signed_step, momentum0, energy0, left_position,
-      left_momentum, left_logdensity, left_gradient, right_position, right_momentum,
+      forward, subtree_key, choice_key, signed_step, momentum0, without_density, energy0,
+      left_position, left_momentum, left_logdensity, left_gradient, right_position, right_momentum,
       right_logdensity, right_gradient, proposal_position, proposal_momentum, proposal_logdensity,
       proposal_gradient, proposal_energy, candidate_position, candidate_momentum,
-      candidate_logdensity, candidate_gradient, candidate_energy, #span_46_result_first,
-      #span_46_result_last, #span_46_result_rho, path_first, path_last, path_rho, pending_first,
+      candidate_logdensity, candidate_gradient, candidate_energy, #span_47_result_first,
+      #span_47_result_last, #span_47_result_rho, path_first, path_last, path_rho, pending_first,
       pending_last, pending_rho, weight, sum_log_accept, half_weight, half_accept, n_states,
       num_joined, half_size, leaf, energy_error, unusable, log_accept, probability, take,
       tree_first, tree_v_first, tree_last, tree_rho, tree_v_last, height, waiting_first,
-      waiting_last, waiting_rho, #velocity_of_79_result, #moving_79_value, #velocity_of_81_result,
-      #moving_79_value_2, #moving_79_result_first, #moving_79_result_last, #moving_79_result_rho,
-      #moving_79_result_v_first, #moving_79_result_v_last, #join_pending!_69_value_first,
-      #join_pending!_69_value_last, #join_pending!_69_value_rho, #join_pending!_69_value_v_first,
-      #join_pending!_69_value_v_last, #join_93_rho, #turns_94_result, #join_93_turned,
-      #join_93_argument, #turns_98_result, #join_93_value, #join_93_argument_2, #turns_101_result,
-      #join_93_value_2, #join_93_joined_first, #join_93_joined_last, #join_93_joined_rho,
-      #join_93_joined_v_first, #join_93_joined_v_last, #kept_108_result_first,
-      #kept_108_result_last, #kept_108_result_rho, #join_pending!_69_value_2_first,
-      #join_pending!_69_value_2_last, #join_pending!_69_value_2_rho, log_switch, half_first,
-      half_last, half_rho, #velocity_of_120_result, #moving_120_value, #velocity_of_122_result,
-      #moving_120_value_2, #moving_120_result_first, #moving_120_result_last,
-      #moving_120_result_rho, #moving_120_result_v_first, #moving_120_result_v_last,
-      #finish_doubling!_115_value_first, #finish_doubling!_115_value_last,
-      #finish_doubling!_115_value_rho, #finish_doubling!_115_value_v_first,
-      #finish_doubling!_115_value_v_last, #velocity_of_134_result, #moving_134_value,
-      #velocity_of_136_result, #moving_134_value_2, #moving_134_result_first,
-      #moving_134_result_last, #moving_134_result_rho, #moving_134_result_v_first,
-      #moving_134_result_v_last, #finish_doubling!_115_value_2_first,
-      #finish_doubling!_115_value_2_last, #finish_doubling!_115_value_2_rho, value_2_v_first,
-      value_2_v_last, #join_148_rho, #turns_149_result, #join_148_turned, #join_148_argument,
-      #turns_153_result, #join_148_value, #join_148_argument_2, #turns_156_result,
-      #join_148_value_2, #join_148_joined_first, #join_148_joined_last, #join_148_joined_rho,
-      #join_148_joined_v_first, #join_148_joined_v_last, joined_first, joined_last, joined_rho,
-      joined_v_first, joined_v_last, #kept_168_result_first, #kept_168_result_last,
-      #kept_168_result_rho, #reversed_171_result_first, #reversed_171_result_last,
-      #reversed_171_result_rho, value_4_first, value_4_last, value_4_rho, #velocity_of_177_result,
-      #moving_177_value, #velocity_of_179_result, #moving_177_value_2, #moving_177_result_first,
-      #moving_177_result_last, #moving_177_result_rho, #moving_177_result_v_first,
-      #moving_177_result_v_last, value_3_first, value_3_last, value_3_rho, value_3_v_first,
-      value_3_v_last, #velocity_of_191_result, #moving_191_value, #velocity_of_193_result,
-      #moving_191_value_2, #moving_191_result_first, #moving_191_result_last,
-      #moving_191_result_rho, #moving_191_result_v_first, #moving_191_result_v_last, value_5_first,
-      value_5_last, value_5_rho, value_5_v_first, value_5_v_last, #join_205_rho, #turns_206_result,
-      #join_205_turned, #join_205_argument, #turns_210_result, #join_205_value,
-      #join_205_argument_2, #turns_213_result, #join_205_value_2, #join_205_joined_first,
-      #join_205_joined_last, #join_205_joined_rho, #join_205_joined_v_first,
-      #join_205_joined_v_last, #reversed_220_result_first, #reversed_220_result_last,
-      #reversed_220_result_rho, depth, acceptance_rate
+      waiting_last, waiting_rho, #velocity_of_80_result, #moving_80_value, #velocity_of_82_result,
+      #moving_80_value_2, #moving_80_result_first, #moving_80_result_last, #moving_80_result_rho,
+      #moving_80_result_v_first, #moving_80_result_v_last, #join_pending!_70_value_first,
+      #join_pending!_70_value_last, #join_pending!_70_value_rho, #join_pending!_70_value_v_first,
+      #join_pending!_70_value_v_last, #join_94_rho, #turns_95_result, #join_94_turned,
+      #join_94_argument, #turns_99_result, #join_94_value, #join_94_argument_2, #turns_102_result,
+      #join_94_value_2, #join_94_joined_first, #join_94_joined_last, #join_94_joined_rho,
+      #join_94_joined_v_first, #join_94_joined_v_last, #kept_109_result_first,
+      #kept_109_result_last, #kept_109_result_rho, #join_pending!_70_value_2_first,
+      #join_pending!_70_value_2_last, #join_pending!_70_value_2_rho, log_switch, half_first,
+      half_last, half_rho, #velocity_of_121_result, #moving_121_value, #velocity_of_123_result,
+      #moving_121_value_2, #moving_121_result_first, #moving_121_result_last,
+      #moving_121_result_rho, #moving_121_result_v_first, #moving_121_result_v_last,
+      #finish_doubling!_116_value_first, #finish_doubling!_116_value_last,
+      #finish_doubling!_116_value_rho, #finish_doubling!_116_value_v_first,
+      #finish_doubling!_116_value_v_last, #velocity_of_135_result, #moving_135_value,
+      #velocity_of_137_result, #moving_135_value_2, #moving_135_result_first,
+      #moving_135_result_last, #moving_135_result_rho, #moving_135_result_v_first,
+      #moving_135_result_v_last, #finish_doubling!_116_value_2_first,
+      #finish_doubling!_116_value_2_last, #finish_doubling!_116_value_2_rho, value_2_v_first,
+      value_2_v_last, #join_149_rho, #turns_150_result, #join_149_turned, #join_149_argument,
+      #turns_154_result, #join_149_value, #join_149_argument_2, #turns_157_result,
+      #join_149_value_2, #join_149_joined_first, #join_149_joined_last, #join_149_joined_rho,
+      #join_149_joined_v_first, #join_149_joined_v_last, joined_first, joined_last, joined_rho,
+      joined_v_first, joined_v_last, #kept_169_result_first, #kept_169_result_last,
+      #kept_169_result_rho, #reversed_172_result_first, #reversed_172_result_last,
+      #reversed_172_result_rho, value_4_first, value_4_last, value_4_rho, #velocity_of_178_result,
+      #moving_178_value, #velocity_of_180_result, #moving_178_value_2, #moving_178_result_first,
+      #moving_178_result_last, #moving_178_result_rho, #moving_178_result_v_first,
+      #moving_178_result_v_last, value_3_first, value_3_last, value_3_rho, value_3_v_first,
+      value_3_v_last, #velocity_of_192_result, #moving_192_value, #velocity_of_194_result,
+      #moving_192_value_2, #moving_192_result_first, #moving_192_result_last,
+      #moving_192_result_rho, #moving_192_result_v_first, #moving_192_result_v_last, value_5_first,
+      value_5_last, value_5_rho, value_5_v_first, value_5_v_last, #join_206_rho, #turns_207_result,
+      #join_206_turned, #join_206_argument, #turns_211_result, #join_206_value,
+      #join_206_argument_2, #turns_214_result, #join_206_value_2, #join_206_joined_first,
+      #join_206_joined_last, #join_206_joined_rho, #join_206_joined_v_first,
+      #join_206_joined_v_last, #reversed_221_result_first, #reversed_221_result_last,
+      #reversed_221_result_rho, depth, acceptance_rate
   #joint11 = eval(position, control)
   logdensity = #joint11[1]
   gradient = #joint11[2]
@@ -124,7 +127,8 @@ program
       copy momentum = momentum0
       compute velocity = inverse_mass .* momentum
       compute energy = dot(momentum, velocity) / 2 - logdensity
-      copy energy0 = energy
+      update without_density = isnan(energy) | (logdensity == oftype(logdensity, Inf))
+      update energy0 = ifelse(without_density, oftype(energy, Inf), energy)
       copy in parallel:
           left_position = position
           left_momentum = momentum
@@ -148,13 +152,13 @@ program
           candidate_gradient = proposal_gradient
           candidate_energy = proposal_energy
       copy in parallel:
-          #span_46_result_first = momentum
-          #span_46_result_last = momentum
-          #span_46_result_rho = momentum
+          #span_47_result_first = momentum
+          #span_47_result_last = momentum
+          #span_47_result_rho = momentum
       copy in parallel:
-          path_first = #span_46_result_first
-          path_last = #span_46_result_last
-          path_rho = #span_46_result_rho
+          path_first = #span_47_result_first
+          path_last = #span_47_result_last
+          path_rho = #span_47_result_rho
       update weight = zero(step_size)
       update sum_log_accept = oftype(step_size, -Inf)
       update half_weight = zero(step_size)
@@ -240,62 +244,62 @@ program
           update waiting_first = read_slice(pending_first; dim = 1, index = height + 1)
           update waiting_last = read_slice(pending_last; dim = 1, index = height + 1)
           update waiting_rho = read_slice(pending_rho; dim = 1, index = height + 1)
-          update #velocity_of_79_result = inverse_mass .* waiting_first
-          copy #moving_79_value = #velocity_of_79_result
-          update #velocity_of_81_result = inverse_mass .* waiting_last
-          copy #moving_79_value_2 = #velocity_of_81_result
+          update #velocity_of_80_result = inverse_mass .* waiting_first
+          copy #moving_80_value = #velocity_of_80_result
+          update #velocity_of_82_result = inverse_mass .* waiting_last
+          copy #moving_80_value_2 = #velocity_of_82_result
           copy in parallel:
-              #moving_79_result_first = waiting_first
-              #moving_79_result_last = waiting_last
-              #moving_79_result_rho = waiting_rho
-              #moving_79_result_v_first = #moving_79_value
-              #moving_79_result_v_last = #moving_79_value_2
+              #moving_80_result_first = waiting_first
+              #moving_80_result_last = waiting_last
+              #moving_80_result_rho = waiting_rho
+              #moving_80_result_v_first = #moving_80_value
+              #moving_80_result_v_last = #moving_80_value_2
           copy in parallel:
-              #join_pending!_69_value_first = #moving_79_result_first
-              #join_pending!_69_value_last = #moving_79_result_last
-              #join_pending!_69_value_rho = #moving_79_result_rho
-              #join_pending!_69_value_v_first = #moving_79_result_v_first
-              #join_pending!_69_value_v_last = #moving_79_result_v_last
-          update #join_93_rho = #join_pending!_69_value_rho .+ tree_rho
-          update #turns_94_result = (dot(#join_pending!_69_value_v_first, #join_93_rho) < 0) | (dot(tree_v_last, #join_93_rho) < 0)
-          copy #join_93_turned = #turns_94_result
+              #join_pending!_70_value_first = #moving_80_result_first
+              #join_pending!_70_value_last = #moving_80_result_last
+              #join_pending!_70_value_rho = #moving_80_result_rho
+              #join_pending!_70_value_v_first = #moving_80_result_v_first
+              #join_pending!_70_value_v_last = #moving_80_result_v_last
+          update #join_94_rho = #join_pending!_70_value_rho .+ tree_rho
+          update #turns_95_result = (dot(#join_pending!_70_value_v_first, #join_94_rho) < 0) | (dot(tree_v_last, #join_94_rho) < 0)
+          copy #join_94_turned = #turns_95_result
           compute #only_saves_work1 = height > 0
           if #only_saves_work1  # only_saves_work: a target that does not test it runs `then` always
-            merged: #join_93_turned
+            merged: #join_94_turned
             then:
-              update #join_93_argument = #join_pending!_69_value_rho .+ tree_first
-              update #turns_98_result = (dot(#join_pending!_69_value_v_first, #join_93_argument) < 0) | (dot(tree_v_first, #join_93_argument) < 0)
-              copy #join_93_value = #turns_98_result
-              update #join_93_argument_2 = #join_pending!_69_value_last .+ tree_rho
-              update #turns_101_result = (dot(#join_pending!_69_value_v_last, #join_93_argument_2) < 0) | (dot(tree_v_last, #join_93_argument_2) < 0)
-              copy #join_93_value_2 = #turns_101_result
-              update #join_93_turned = (#join_93_turned | #join_93_value) | #join_93_value_2
+              update #join_94_argument = #join_pending!_70_value_rho .+ tree_first
+              update #turns_99_result = (dot(#join_pending!_70_value_v_first, #join_94_argument) < 0) | (dot(tree_v_first, #join_94_argument) < 0)
+              copy #join_94_value = #turns_99_result
+              update #join_94_argument_2 = #join_pending!_70_value_last .+ tree_rho
+              update #turns_102_result = (dot(#join_pending!_70_value_v_last, #join_94_argument_2) < 0) | (dot(tree_v_last, #join_94_argument_2) < 0)
+              copy #join_94_value_2 = #turns_102_result
+              update #join_94_turned = (#join_94_turned | #join_94_value) | #join_94_value_2
             else: (nothing)
           copy in parallel:
-              #join_93_joined_first = #join_pending!_69_value_first
-              #join_93_joined_last = tree_last
-              #join_93_joined_rho = #join_93_rho
-              #join_93_joined_v_first = #join_pending!_69_value_v_first
-              #join_93_joined_v_last = tree_v_last
+              #join_94_joined_first = #join_pending!_70_value_first
+              #join_94_joined_last = tree_last
+              #join_94_joined_rho = #join_94_rho
+              #join_94_joined_v_first = #join_pending!_70_value_v_first
+              #join_94_joined_v_last = tree_v_last
           copy in parallel:
-              tree_first = #join_93_joined_first
-              tree_last = #join_93_joined_last
-              tree_rho = #join_93_joined_rho
-              tree_v_first = #join_93_joined_v_first
-              tree_v_last = #join_93_joined_v_last
-              turning = #join_93_turned
+              tree_first = #join_94_joined_first
+              tree_last = #join_94_joined_last
+              tree_rho = #join_94_joined_rho
+              tree_v_first = #join_94_joined_v_first
+              tree_v_last = #join_94_joined_v_last
+              turning = #join_94_turned
           update height = height + 1
       copy in parallel:
-          #kept_108_result_first = tree_first
-          #kept_108_result_last = tree_last
-          #kept_108_result_rho = tree_rho
+          #kept_109_result_first = tree_first
+          #kept_109_result_last = tree_last
+          #kept_109_result_rho = tree_rho
       copy in parallel:
-          #join_pending!_69_value_2_first = #kept_108_result_first
-          #join_pending!_69_value_2_last = #kept_108_result_last
-          #join_pending!_69_value_2_rho = #kept_108_result_rho
-      update pending_first = replace_slice(pending_first; dim = 1, index = height + 1, with = #join_pending!_69_value_2_first)
-      update pending_last = replace_slice(pending_last; dim = 1, index = height + 1, with = #join_pending!_69_value_2_last)
-      update pending_rho = replace_slice(pending_rho; dim = 1, index = height + 1, with = #join_pending!_69_value_2_rho)
+          #join_pending!_70_value_2_first = #kept_109_result_first
+          #join_pending!_70_value_2_last = #kept_109_result_last
+          #join_pending!_70_value_2_rho = #kept_109_result_rho
+      update pending_first = replace_slice(pending_first; dim = 1, index = height + 1, with = #join_pending!_70_value_2_first)
+      update pending_last = replace_slice(pending_last; dim = 1, index = height + 1, with = #join_pending!_70_value_2_last)
+      update pending_rho = replace_slice(pending_rho; dim = 1, index = height + 1, with = #join_pending!_70_value_2_rho)
   update leaf = leaf + 1
   compute #condition3 = ((leaf == half_size) | diverged) | turning
   if #condition3
@@ -337,70 +341,70 @@ program
                 right_position, right_momentum, right_logdensity, right_gradient, path_first,
                 path_last, path_rho
             then:
-              update #velocity_of_120_result = inverse_mass .* path_first
-              copy #moving_120_value = #velocity_of_120_result
-              update #velocity_of_122_result = inverse_mass .* path_last
-              copy #moving_120_value_2 = #velocity_of_122_result
+              update #velocity_of_121_result = inverse_mass .* path_first
+              copy #moving_121_value = #velocity_of_121_result
+              update #velocity_of_123_result = inverse_mass .* path_last
+              copy #moving_121_value_2 = #velocity_of_123_result
               copy in parallel:
-                  #moving_120_result_first = path_first
-                  #moving_120_result_last = path_last
-                  #moving_120_result_rho = path_rho
-                  #moving_120_result_v_first = #moving_120_value
-                  #moving_120_result_v_last = #moving_120_value_2
+                  #moving_121_result_first = path_first
+                  #moving_121_result_last = path_last
+                  #moving_121_result_rho = path_rho
+                  #moving_121_result_v_first = #moving_121_value
+                  #moving_121_result_v_last = #moving_121_value_2
               copy in parallel:
-                  #finish_doubling!_115_value_first = #moving_120_result_first
-                  #finish_doubling!_115_value_last = #moving_120_result_last
-                  #finish_doubling!_115_value_rho = #moving_120_result_rho
-                  #finish_doubling!_115_value_v_first = #moving_120_result_v_first
-                  #finish_doubling!_115_value_v_last = #moving_120_result_v_last
-              update #velocity_of_134_result = inverse_mass .* half_first
-              copy #moving_134_value = #velocity_of_134_result
-              update #velocity_of_136_result = inverse_mass .* half_last
-              copy #moving_134_value_2 = #velocity_of_136_result
+                  #finish_doubling!_116_value_first = #moving_121_result_first
+                  #finish_doubling!_116_value_last = #moving_121_result_last
+                  #finish_doubling!_116_value_rho = #moving_121_result_rho
+                  #finish_doubling!_116_value_v_first = #moving_121_result_v_first
+                  #finish_doubling!_116_value_v_last = #moving_121_result_v_last
+              update #velocity_of_135_result = inverse_mass .* half_first
+              copy #moving_135_value = #velocity_of_135_result
+              update #velocity_of_137_result = inverse_mass .* half_last
+              copy #moving_135_value_2 = #velocity_of_137_result
               copy in parallel:
-                  #moving_134_result_first = half_first
-                  #moving_134_result_last = half_last
-                  #moving_134_result_rho = half_rho
-                  #moving_134_result_v_first = #moving_134_value
-                  #moving_134_result_v_last = #moving_134_value_2
+                  #moving_135_result_first = half_first
+                  #moving_135_result_last = half_last
+                  #moving_135_result_rho = half_rho
+                  #moving_135_result_v_first = #moving_135_value
+                  #moving_135_result_v_last = #moving_135_value_2
               copy in parallel:
-                  #finish_doubling!_115_value_2_first = #moving_134_result_first
-                  #finish_doubling!_115_value_2_last = #moving_134_result_last
-                  #finish_doubling!_115_value_2_rho = #moving_134_result_rho
-                  value_2_v_first = #moving_134_result_v_first
-                  value_2_v_last = #moving_134_result_v_last
-              update #join_148_rho = #finish_doubling!_115_value_rho .+ #finish_doubling!_115_value_2_rho
-              update #turns_149_result = (dot(#finish_doubling!_115_value_v_first, #join_148_rho) < 0) | (dot(value_2_v_last, #join_148_rho) < 0)
-              copy #join_148_turned = #turns_149_result
+                  #finish_doubling!_116_value_2_first = #moving_135_result_first
+                  #finish_doubling!_116_value_2_last = #moving_135_result_last
+                  #finish_doubling!_116_value_2_rho = #moving_135_result_rho
+                  value_2_v_first = #moving_135_result_v_first
+                  value_2_v_last = #moving_135_result_v_last
+              update #join_149_rho = #finish_doubling!_116_value_rho .+ #finish_doubling!_116_value_2_rho
+              update #turns_150_result = (dot(#finish_doubling!_116_value_v_first, #join_149_rho) < 0) | (dot(value_2_v_last, #join_149_rho) < 0)
+              copy #join_149_turned = #turns_150_result
               compute #only_saves_work2 = num_doublings > 0
               if #only_saves_work2  # only_saves_work: a target that does not test it runs `then` always
-                merged: #join_148_turned
+                merged: #join_149_turned
                 then:
-                  update #join_148_argument = #finish_doubling!_115_value_rho .+ #finish_doubling!_115_value_2_first
-                  update #turns_153_result = (dot(#finish_doubling!_115_value_v_first, #join_148_argument) < 0) | (dot(value_2_v_first, #join_148_argument) < 0)
-                  copy #join_148_value = #turns_153_result
-                  update #join_148_argument_2 = #finish_doubling!_115_value_last .+ #finish_doubling!_115_value_2_rho
-                  update #turns_156_result = (dot(#finish_doubling!_115_value_v_last, #join_148_argument_2) < 0) | (dot(value_2_v_last, #join_148_argument_2) < 0)
-                  copy #join_148_value_2 = #turns_156_result
-                  update #join_148_turned = (#join_148_turned | #join_148_value) | #join_148_value_2
+                  update #join_149_argument = #finish_doubling!_116_value_rho .+ #finish_doubling!_116_value_2_first
+                  update #turns_154_result = (dot(#finish_doubling!_116_value_v_first, #join_149_argument) < 0) | (dot(value_2_v_first, #join_149_argument) < 0)
+                  copy #join_149_value = #turns_154_result
+                  update #join_149_argument_2 = #finish_doubling!_116_value_last .+ #finish_doubling!_116_value_2_rho
+                  update #turns_157_result = (dot(#finish_doubling!_116_value_v_last, #join_149_argument_2) < 0) | (dot(value_2_v_last, #join_149_argument_2) < 0)
+                  copy #join_149_value_2 = #turns_157_result
+                  update #join_149_turned = (#join_149_turned | #join_149_value) | #join_149_value_2
                 else: (nothing)
               copy in parallel:
-                  #join_148_joined_first = #finish_doubling!_115_value_first
-                  #join_148_joined_last = #finish_doubling!_115_value_2_last
-                  #join_148_joined_rho = #join_148_rho
+                  #join_149_joined_first = #finish_doubling!_116_value_first
+                  #join_149_joined_last = #finish_doubling!_116_value_2_last
+                  #join_149_joined_rho = #join_149_rho
               copy in parallel:
-                  joined_first = #join_148_joined_first
-                  joined_last = #join_148_joined_last
-                  joined_rho = #join_148_joined_rho
-                  turning = #join_148_turned
+                  joined_first = #join_149_joined_first
+                  joined_last = #join_149_joined_last
+                  joined_rho = #join_149_joined_rho
+                  turning = #join_149_turned
               copy in parallel:
-                  #kept_168_result_first = joined_first
-                  #kept_168_result_last = joined_last
-                  #kept_168_result_rho = joined_rho
+                  #kept_169_result_first = joined_first
+                  #kept_169_result_last = joined_last
+                  #kept_169_result_rho = joined_rho
               copy in parallel:
-                  path_first = #kept_168_result_first
-                  path_last = #kept_168_result_last
-                  path_rho = #kept_168_result_rho
+                  path_first = #kept_169_result_first
+                  path_last = #kept_169_result_last
+                  path_rho = #kept_169_result_rho
               copy in parallel:
                   right_position = position
                   right_momentum = momentum
@@ -408,77 +412,77 @@ program
                   right_gradient = gradient
             else:
               copy in parallel:
-                  #reversed_171_result_first = path_last
-                  #reversed_171_result_last = path_first
-                  #reversed_171_result_rho = path_rho
+                  #reversed_172_result_first = path_last
+                  #reversed_172_result_last = path_first
+                  #reversed_172_result_rho = path_rho
               copy in parallel:
-                  value_4_first = #reversed_171_result_first
-                  value_4_last = #reversed_171_result_last
-                  value_4_rho = #reversed_171_result_rho
-              update #velocity_of_177_result = inverse_mass .* value_4_first
-              copy #moving_177_value = #velocity_of_177_result
-              update #velocity_of_179_result = inverse_mass .* value_4_last
-              copy #moving_177_value_2 = #velocity_of_179_result
+                  value_4_first = #reversed_172_result_first
+                  value_4_last = #reversed_172_result_last
+                  value_4_rho = #reversed_172_result_rho
+              update #velocity_of_178_result = inverse_mass .* value_4_first
+              copy #moving_178_value = #velocity_of_178_result
+              update #velocity_of_180_result = inverse_mass .* value_4_last
+              copy #moving_178_value_2 = #velocity_of_180_result
               copy in parallel:
-                  #moving_177_result_first = value_4_first
-                  #moving_177_result_last = value_4_last
-                  #moving_177_result_rho = value_4_rho
-                  #moving_177_result_v_first = #moving_177_value
-                  #moving_177_result_v_last = #moving_177_value_2
+                  #moving_178_result_first = value_4_first
+                  #moving_178_result_last = value_4_last
+                  #moving_178_result_rho = value_4_rho
+                  #moving_178_result_v_first = #moving_178_value
+                  #moving_178_result_v_last = #moving_178_value_2
               copy in parallel:
-                  value_3_first = #moving_177_result_first
-                  value_3_last = #moving_177_result_last
-                  value_3_rho = #moving_177_result_rho
-                  value_3_v_first = #moving_177_result_v_first
-                  value_3_v_last = #moving_177_result_v_last
-              update #velocity_of_191_result = inverse_mass .* half_first
-              copy #moving_191_value = #velocity_of_191_result
-              update #velocity_of_193_result = inverse_mass .* half_last
-              copy #moving_191_value_2 = #velocity_of_193_result
+                  value_3_first = #moving_178_result_first
+                  value_3_last = #moving_178_result_last
+                  value_3_rho = #moving_178_result_rho
+                  value_3_v_first = #moving_178_result_v_first
+                  value_3_v_last = #moving_178_result_v_last
+              update #velocity_of_192_result = inverse_mass .* half_first
+              copy #moving_192_value = #velocity_of_192_result
+              update #velocity_of_194_result = inverse_mass .* half_last
+              copy #moving_192_value_2 = #velocity_of_194_result
               copy in parallel:
-                  #moving_191_result_first = half_first
-                  #moving_191_result_last = half_last
-                  #moving_191_result_rho = half_rho
-                  #moving_191_result_v_first = #moving_191_value
-                  #moving_191_result_v_last = #moving_191_value_2
+                  #moving_192_result_first = half_first
+                  #moving_192_result_last = half_last
+                  #moving_192_result_rho = half_rho
+                  #moving_192_result_v_first = #moving_192_value
+                  #moving_192_result_v_last = #moving_192_value_2
               copy in parallel:
-                  value_5_first = #moving_191_result_first
-                  value_5_last = #moving_191_result_last
-                  value_5_rho = #moving_191_result_rho
-                  value_5_v_first = #moving_191_result_v_first
-                  value_5_v_last = #moving_191_result_v_last
-              update #join_205_rho = value_3_rho .+ value_5_rho
-              update #turns_206_result = (dot(value_3_v_first, #join_205_rho) < 0) | (dot(value_5_v_last, #join_205_rho) < 0)
-              copy #join_205_turned = #turns_206_result
+                  value_5_first = #moving_192_result_first
+                  value_5_last = #moving_192_result_last
+                  value_5_rho = #moving_192_result_rho
+                  value_5_v_first = #moving_192_result_v_first
+                  value_5_v_last = #moving_192_result_v_last
+              update #join_206_rho = value_3_rho .+ value_5_rho
+              update #turns_207_result = (dot(value_3_v_first, #join_206_rho) < 0) | (dot(value_5_v_last, #join_206_rho) < 0)
+              copy #join_206_turned = #turns_207_result
               compute #only_saves_work3 = num_doublings > 0
               if #only_saves_work3  # only_saves_work: a target that does not test it runs `then` always
-                merged: #join_205_turned
+                merged: #join_206_turned
                 then:
-                  update #join_205_argument = value_3_rho .+ value_5_first
-                  update #turns_210_result = (dot(value_3_v_first, #join_205_argument) < 0) | (dot(value_5_v_first, #join_205_argument) < 0)
-                  copy #join_205_value = #turns_210_result
-                  update #join_205_argument_2 = value_3_last .+ value_5_rho
-                  update #turns_213_result = (dot(value_3_v_last, #join_205_argument_2) < 0) | (dot(value_5_v_last, #join_205_argument_2) < 0)
-                  copy #join_205_value_2 = #turns_213_result
-                  update #join_205_turned = (#join_205_turned | #join_205_value) | #join_205_value_2
+                  update #join_206_argument = value_3_rho .+ value_5_first
+                  update #turns_211_result = (dot(value_3_v_first, #join_206_argument) < 0) | (dot(value_5_v_first, #join_206_argument) < 0)
+                  copy #join_206_value = #turns_211_result
+                  update #join_206_argument_2 = value_3_last .+ value_5_rho
+                  update #turns_214_result = (dot(value_3_v_last, #join_206_argument_2) < 0) | (dot(value_5_v_last, #join_206_argument_2) < 0)
+                  copy #join_206_value_2 = #turns_214_result
+                  update #join_206_turned = (#join_206_turned | #join_206_value) | #join_206_value_2
                 else: (nothing)
               copy in parallel:
-                  #join_205_joined_first = value_3_first
-                  #join_205_joined_last = value_5_last
-                  #join_205_joined_rho = #join_205_rho
+                  #join_206_joined_first = value_3_first
+                  #join_206_joined_last = value_5_last
+                  #join_206_joined_rho = #join_206_rho
               copy in parallel:
-                  joined_first = #join_205_joined_first
-                  joined_last = #join_205_joined_last
-                  joined_rho = #join_205_joined_rho
-                  turning = #join_205_turned
+                  joined_first = #join_206_joined_first
+                  joined_last = #join_206_joined_last
+                  joined_rho = #join_206_joined_rho
+                  turning = #join_206_turned
               copy in parallel:
-                  #reversed_220_result_first = joined_last
-                  #reversed_220_result_last = joined_first
-                  #reversed_220_result_rho = joined_rho
+                  #reversed_221_result_first = joined_last
+                  #reversed_221_result_last = joined_first
+                  #reversed_221_result_rho = joined_rho
               copy in parallel:
-                  path_first = #reversed_220_result_first
-                  path_last = #reversed_220_result_last
-                  path_rho = #reversed_220_result_rho
+                  path_first = #reversed_221_result_first
+                  path_last = #reversed_221_result_last
+                  path_rho = #reversed_221_result_rho
               copy in parallel:
                   left_position = position
                   left_momentum = momentum

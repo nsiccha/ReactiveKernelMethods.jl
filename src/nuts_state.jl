@@ -224,7 +224,8 @@ _nuts_extended(rule, @nospecialize(pieces), @nospecialize(layers), @nospecialize
 Base.@nospecializeinfer function _nuts_from(b::_NUTSBuild, @nospecialize(added::NamedTuple), extended::Bool,
         @nospecialize(declared::NamedTuple))
     source, method, here, words = _first_built(b, added, declared)
-    push!(method.graph.conditions, _EntryRange(_EntryPath(:max_depth, (), ()), _NUTS_DEPTHS))
+    # Ahead of the room of the arrays, which a limit out of range does not fit either.
+    pushfirst!(method.graph.conditions, _EntryRange(_EntryPath(:max_depth, (), ()), _NUTS_DEPTHS))
     extended || return method
     others, pairs, held = _second_layouts(b, source, here, words)
     foreach(name -> method.graph.entry_axes[name] = declared[name], keys(declared))
@@ -1099,9 +1100,7 @@ function reactive_nuts_prototypes(method::MethodSpec; key=_NotGiven(), chain_key
     expected = metric_type <: AbstractVector ? (d,) : (d, d)
     size(inverse_mass) == expected || throw(DimensionMismatch("inverse_mass must have shape $expected"))
     mass = convert(metric_type, inverse_mass)
-    good_mass = all(isfinite, mass) && (mass isa Vector ? all(>(0), mass) :
-        LinearAlgebra.issymmetric(mass) && LinearAlgebra.isposdef(mass))
-    good_mass || throw(ArgumentError("inverse_mass must be positive definite"))
+    _check_inverse_mass(mass)
     dt, threshold = T(step_size), T(divergence_threshold)
     isfinite(dt) && dt > 0 && threshold >= 0 ||
         throw(ArgumentError("positive finite step_size and nonnegative divergence_threshold required"))

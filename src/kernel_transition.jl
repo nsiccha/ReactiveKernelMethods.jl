@@ -1,8 +1,13 @@
 # Import the producers selected by RK, including the choice between a density
 # call and a joint density/gradient call. The method resolver then schedules
 # these recipes around the ordered writes in the update kernel.
+Base.@nospecializeinfer _spec_graph(@nospecialize(spec)) = getfield(spec, :graph)
+Base.@nospecializeinfer _spec_ports(@nospecialize(spec)) = getfield(spec, :ports)
+Base.@nospecializeinfer _spec_have(@nospecialize(spec)) = getfield(spec, :have_names)
+Base.@nospecializeinfer _spec_want(@nospecialize(spec)) = getfield(spec, :want_names)
+
 _field_id(@nospecialize(spec::ReactiveKernels.KernelSpec), value) =
-    ReactiveKernels.canon_id(getfield(spec, :graph), value.id)
+    ReactiveKernels.canon_id(_spec_graph(spec), value.id)
 _port_type(::ReactiveKernels.Value{T}) where {T} = T
 
 function _field_recipe(recipe)
@@ -21,33 +26,92 @@ function _field_recipe(recipe)
     PureKernel(spec; have, want=length(want) == 1 ? only(want) : want)
 end
 
+function _source_parameter_names(src)::Vector{Symbol}
+    names = src.names
+    names isa Vector{Symbol} ? names : names isa Tuple ? _julia_names(names) :
+        Symbol[n::Symbol for n in (names::AbstractVector)]
+end
+
 # The names a recipe's source spells for its inputs. A value that comes from a
 # kernel called by a kernel is named after that call (`line.value`), and the
 # source of its recipe still spells the called kernel's name (`value`).
-_recipe_parameters(recipe) = ReactiveKernels._recipe_source_names(recipe)
+function _recipe_parameters(recipe, src=ReactiveKernels.recipe_source(recipe))::Vector{Symbol}
+    if src === nothing
+        out = Vector{Symbol}(undef, length(recipe.inputs))
+        for i in eachindex(recipe.inputs)
+            out[i] = recipe.inputs[i].name
+        end
+        return out
+    end
+    _source_parameter_names(src)
+end
+
+# Build the layout environment for a recipe from `recipe_source`'s result:
+# parameter values, captured and unassigned locals (in both `env` and
+# `_OF_THE_BLOCK`), and `_MODULE_VALUES` for module constants. A captured local
+# held in a `Core.Box` (assigned more than once around the kernel) has no fixed
+# build-time value and gets `_unknown_layout`, as an unassigned one does.
+function _recipe_source_env(names::Vector{Symbol}, args, src, @nospecialize(op=nothing))::Dict{Symbol,Any}
+    env = Dict{Symbol,Any}()
+    for i in eachindex(names)
+        env[names[i]] = args[i]
+    end
+    if src !== nothing
+        caps = src.captures::NamedTuple
+        unassigned = src.unassigned::Vector{Symbol}
+        _, boxed = nfields(caps) > 0 ? _equation_captures(op) : (nothing, nothing)
+        if nfields(caps) > 0 || !isempty(unassigned)
+            block = Dict{Symbol,Any}()
+            cnames = fieldnames(typeof(caps))
+            for i in 1:nfields(caps)
+                k = getfield(cnames, i)::Symbol
+                v = boxed !== nothing && k in boxed ? _unknown_layout : getfield(caps, i)
+                block[k] = v
+                haskey(env, k) || (env[k] = v)
+            end
+            for u in unassigned
+                block[u] = _unknown_layout
+                haskey(env, u) || (env[u] = _unknown_layout)
+            end
+            env[_OF_THE_BLOCK] = block
+        end
+    end
+    env[_MODULE_VALUES] = true
+    env
+end
 
 function _field_layout(recipe, args, again::Bool, arms=nothing, sizes=())
-    env = _recipe_values(recipe, args, sizes)
+    src = ReactiveKernels.recipe_source(recipe)
+    env = _recipe_values(recipe, args, sizes, src)
     again && (env[_SECOND_PASS] = true)
     isnothing(arms) || (env[_ARMS_APART] = arms)
-    _layout_of_text(recipe.source, env, _recipe_module(recipe))
+    mod = src !== nothing && src.mod isa Module ? src.mod : _recipe_module(recipe)
+    _layout_of_text(recipe.source, env, mod)
 end
 # The operands of a recipe under the names in its text. `sizes` has the axis of each that stands for a size, or `nothing`.
-function _recipe_values(recipe, args, sizes)
-    names = _recipe_parameters(recipe)
-    env = Dict{Symbol,Any}(n => a for (n,a) in zip(names, args))
-    foreach((n, size) -> isnothing(size) || _know_size!(env, n, size), names, sizes)
+function _recipe_values(recipe, args, sizes=(), src=ReactiveKernels.recipe_source(recipe))
+    names = _recipe_parameters(recipe, src)
+    env = _recipe_source_env(names, args, src, recipe.op)
+    for i in 1:min(length(names), length(sizes))
+        size = sizes[i]
+        isnothing(size) || _know_size!(env, names[i], size)
+    end
     # A call of a value that the recipe holds itself, which the module of its type does not have under that name.
     x, op = recipe.source, recipe.op
-    Meta.isexpr(x, :call) && first(x.args) isa Symbol && !hasproperty(op, :mod) && op isa Function &&
-        !isdefined(_recipe_module(recipe), first(x.args)) && (env[_OF_THE_BLOCK] = Dict{Symbol,Any}(first(x.args) => op))
+    mod = src !== nothing && src.mod isa Module ? src.mod : _recipe_module(recipe)
+    if Meta.isexpr(x, :call) && first(x.args) isa Symbol && !hasproperty(op, :mod) && op isa Function &&
+            !isdefined(mod, first(x.args))
+        block = haskey(env, _OF_THE_BLOCK) ? env[_OF_THE_BLOCK]::Dict{Symbol,Any} :
+            (env[_OF_THE_BLOCK] = Dict{Symbol,Any}())
+        block[first(x.args)] = op
+    end
     env
 end
 # An equation that ReactiveKernels put into another one, for the layouts `args` of its operands.
 function _inner_equation(op, args::Vector{Any}, env::Dict{Symbol,Any})
     text = ReactiveKernels.recipe_source(op, length(args))
     isnothing(text) && return _unknown_layout
-    inner = Dict{Symbol,Any}(n => a for (n, a) in zip(text.names::Vector{Symbol}, args))
+    inner = _recipe_source_env(_source_parameter_names(text), args, text, op)
     foreach(k -> haskey(env, k) && (inner[k] = env[k]), (_SECOND_PASS, _ARMS_APART))
     _layout_of_text(text.body, inner, text.mod::Module)
 end
@@ -83,7 +147,9 @@ function (c::_CutLayout)(args; again::Bool=false, arms=nothing)
         result = _field_layout(r, operands, again, arms, given)
         _layout_known(result) || !isnothing(arms) || continue
         if again && result isa Int && length(r.outputs) == 1
-            size = _unless_refused(() -> _size_axis(r.source, _recipe_values(r, operands, given), _recipe_module(r)), nothing)
+            src = ReactiveKernels.recipe_source(r)
+            mod = src !== nothing && src.mod isa Module ? src.mod : _recipe_module(r)
+            size = _unless_refused(() -> _size_axis(r.source, _recipe_values(r, operands, given, src), mod), nothing)
             isnothing(size) || get(c.plan.producer, id(only(r.outputs)), nothing) !== r || (sizes[id(only(r.outputs))] = size)
         end
         fields = length(r.outputs) == 1 ? (result,) : result
@@ -105,7 +171,7 @@ Base.@nospecializeinfer function _own_layout(@nospecialize(kernel::PureKernel))
     spec = getfield(kernel, :spec)
     plan = ReactiveKernels.plan(spec; have=kernel.have, want=wants)
     # One result is handed as it is, also where its name is given in a tuple.
-    _CutLayout(getfield(spec,:graph), getfield(spec,:ports), plan, _julia_names(wants), length(wants) == 1)
+    _CutLayout(_spec_graph(spec), _spec_ports(spec), plan, _julia_names(wants), length(wants) == 1)
 end
 _own_layout(kernel::BlackBoxKernel) = _CallableLayout(getfield(getfield(kernel, :native), :callable))
 _own_layout(@nospecialize(kernel)) = nothing
@@ -181,61 +247,141 @@ end
 function _phase_names(spec)
     # The original HAVE or the first authored field owns an alias group.
     names = Dict{ReactiveKernels.ValueId,Symbol}()
-    for n in reverse(union(getfield(spec, :have_names), getfield(spec, :port_order)))
-        names[_field_id(spec,getfield(spec, :ports)[n])] = n
+    ports = _spec_ports(spec)
+    for n in reverse(union(_spec_have(spec), getfield(spec, :port_order)))
+        names[_field_id(spec, ports[n])] = n
     end
     names
 end
 
-# A recipe's inputs are its unique dependencies, not the positional arguments
-# of a call. Reuse the state authoring path to materialize argument expressions
-# and retain argument order, repetitions, and nested bound calls.
-function _field_call_source(x, params, captures, author)
-    if x isa Symbol
-        x in params && return x
-        if haskey(captures, x)
-            value = captures[x]
-            # Tuple layout inference needs a literal index, as in rows[3].
-            value isa Int && return value
-            return value isa Core.Box ?
-                Expr(:call, GlobalRef(Core, :getfield), QuoteNode(value), QuoteNode(:contents)) :
-                QuoteNode(value)
-        end
-        return isdefined(author, x) ? GlobalRef(author, x) : x
-    end
-    x isa Expr || return x
-    x.head === :kw && return Expr(:kw, first(x.args),
-        _field_call_source(last(x.args), params, captures, author))
-    Expr(x.head, (_field_call_source(a, params, captures, author) for a in x.args)...)
+# A literal passed to a bound callable field, as a zero-input kernel.
+function _field_literal_kernel(@nospecialize(value))
+    expr = value isa Union{Symbol,Expr} ? QuoteNode(value) : value
+    spec = ReactiveKernels.KernelSpec(
+        Expr(:(=), Expr(:call, :argument), Expr(:block, Expr(:(=), :result, expr)));
+        mod=@__MODULE__)
+    PureKernel(spec; have=(), want=:result)
 end
 
-# The text of a call as ReactiveKernels recorded it of a kernel. No `@kernel` of this package has read it, so it passes
-# the rewrite of a named tuple without a `;` here (`_kr_semicolons`), before its names are looked up: the names of the
-# fields are no names of the kernel.
-_field_call_text(source, params, captures, author) = _field_call_source(_kr_semicolons(source), params, captures, author)
-
-function _attach_field_call!(ctx, recipe, inputs, dest, @nospecialize(bindings::NamedTuple))
-    rk = ReactiveKernels
-    op = recipe.op
-    params = _recipe_parameters(recipe)
-    # RK can wrap the whole call in split metadata for its argument expressions.
-    captures = rk._source_captures(rk._source_record(op.f))
-    rhs = _field_call_text(recipe.source, params, captures, op.mod)
-    output = gensym(:result)
-    scope = gensym(:scope)
-    arguments = _kernel_arguments(params, inputs)
-    arguments[output] = dest
-    env = _KernelScope(ctx, bindings, (;), (;), (;), arguments)
-    args = rhs.args[2:end]
-    if all(a -> a isa Symbol && a in params, args)
-        return _kernel_bound_call(env, true, dest, first(rhs.args),
-            Tuple(arguments[a] for a in args))
+# Materialize one argument returned by `ReactiveKernels.call_arguments(recipe)`
+# as a quantity slot in `ctx`: a graph `Value` resolves directly to its slot,
+# a `KernelSpec` (expression, capture, or nested bound call) is attached through
+# `_attach_kernel!`, and any literal becomes a constant derived quantity.
+Base.@nospecializeinfer function _attach_field_argument!(ctx, recipe, slots::Vector{Symbol}, param_to_slot::Dict{Symbol,Any},
+        @nospecialize(arg), @nospecialize(bindings::NamedTuple))
+    if arg isa ReactiveKernels.Value
+        rinputs = recipe.inputs
+        for i in eachindex(rinputs)
+            rinputs[i] === arg && return slots[i]
+        end
+        for i in eachindex(rinputs)
+            rinputs[i].id == arg.id && return slots[i]
+        end
+        throw(ArgumentError("call argument $(arg.name) is not among the recipe's inputs"))
+    elseif arg isa ReactiveKernels.KernelSpec
+        ports = _spec_ports(arg)
+        arg_names = Dict{ReactiveKernels.ValueId,Symbol}()
+        rinputs = recipe.inputs
+        for n in _spec_have(arg)
+            slot = nothing
+            for i in eachindex(rinputs)
+                if rinputs[i].name === n
+                    slot = slots[i]
+                    break
+                end
+            end
+            arg_names[_field_id(arg, ports[n])] = slot === nothing ? param_to_slot[n]::Symbol : slot::Symbol
+        end
+        want_names = _spec_want(arg)
+        want_name = only(want_names)
+        want_id = _field_id(arg, ports[want_name])
+        haskey(arg_names, want_id) && return arg_names[want_id]
+        tmp = _source_slot(ctx, _free_slot(ctx, Symbol("#arg_", length(ctx.quantities) + 1)))
+        arg_names[want_id] = tmp
+        _attach_kernel!(ctx, arg, bindings; requested=want_names, names=arg_names, prefix=tmp)
+        return tmp
     end
-    build = _kr_assign(output, rhs, scope, LineNumberNode(0), op.mod, true)
-    # RK's construction evaluator preserves caller-module hygiene and works
-    # while that module is being precompiled, just as ordinary @kernel does.
-    rk._kernel_eval_construction(op.mod, macroexpand(op.mod, build),
-        NamedTuple{(scope,)}((env,)))
+    tmp = _source_slot(ctx, _free_slot(ctx, Symbol("#arg_", length(ctx.quantities) + 1)))
+    kernel = _field_literal_kernel(arg)
+    r = only(_spec_graph(getfield(kernel, :spec)).recipes)
+    _layout_rule!(_RecipeLayout(r), ctx, (tmp,), ())
+    _source_recipe(ctx, true, tmp, kernel, ())
+    tmp
+end
+
+# Symbols read by an argument expression of a bound call, in source order,
+# skipping quoted literals, property names, and keyword or named-tuple keys.
+function _call_arg_symbols!(out::Vector{Symbol}, @nospecialize(x))
+    if x isa Symbol
+        x in out || push!(out, x)
+    elseif x isa Expr && x.head ∉ (:quote, :inert)
+        if x.head === :kw && length(x.args) == 2
+            _call_arg_symbols!(out, x.args[2])
+        elseif x.head === :. && length(x.args) == 2 && x.args[2] isa QuoteNode
+            _call_arg_symbols!(out, x.args[1])
+        elseif x.head === :tuple
+            for a in x.args
+                if Meta.isexpr(a, :(=), 2)
+                    _call_arg_symbols!(out, a.args[2])
+                elseif Meta.isexpr(a, :parameters)
+                    for p in a.args
+                        _call_arg_symbols!(out, Meta.isexpr(p, (:(=), :kw), 2) ? p.args[2] : p)
+                    end
+                else
+                    _call_arg_symbols!(out, a)
+                end
+            end
+        else
+            for a in x.args
+                _call_arg_symbols!(out, a)
+            end
+        end
+    end
+    out
+end
+
+# Refuse a bound-call argument that reads a captured local reassigned in the
+# enclosing block (`Core.Box`): `call_arguments` would keep its build-time value
+# (or throw `UndefRefError` when unassigned). Check only names spelled in the
+# arguments that are not inputs of the recipe.
+function _check_boxed_call_arguments(recipe, params::Vector{Symbol})
+    call = recipe.source
+    Meta.isexpr(call, :call) || return nothing
+    _, boxed = _equation_captures(recipe.op)
+    isempty(boxed) && return nothing
+    spelled = Symbol[]
+    for arg in Iterators.drop(call.args, 1)
+        _call_arg_symbols!(spelled, arg)
+    end
+    for name in spelled
+        name in boxed && !(name in params) || continue
+        throw(ArgumentError(
+            "`$name` in `$(_text_said(call))` gets more than one value around the kernel, " *
+            "and the method would keep the one it has now. " *
+            "Give the value a name of its own before the kernel, as in `$(name)_now = $name`."))
+    end
+    nothing
+end
+
+# A recipe's inputs are its unique dependencies, not the positional arguments
+# of a call. Ask `ReactiveKernels.call_arguments(recipe)` for each argument in
+# call order and materialize expressions, captures, literals, and nested bound
+# calls as derived quantities before calling the bound callable.
+Base.@nospecializeinfer function _attach_field_call!(ctx, recipe, inputs, dest, @nospecialize(bindings::NamedTuple))
+    params = _recipe_parameters(recipe)
+    _check_boxed_call_arguments(recipe, params)
+    slots = inputs isa Vector{Symbol} ? inputs : _julia_names(inputs::Tuple)
+    arguments = _kernel_arguments(params, slots)
+    callee = first(params)
+    raw = ReactiveKernels.call_arguments(recipe)::Vector
+    arg_slots = Symbol[]
+    for arg in raw
+        arg isa Pair && _kernel_no_keywords(callee, false)
+        push!(arg_slots, _attach_field_argument!(ctx, recipe, slots, arguments, arg, bindings))
+    end
+    arguments[gensym(:result)] = dest
+    env = _KernelScope(ctx, bindings, (;), (;), (;), arguments)
+    _kernel_bound_call(env, true, dest, callee, Tuple(arg_slots))
 end
 
 # The `i`th value of a joint result. With a literal index, both emitters write
@@ -263,12 +409,11 @@ function _tuple_part(i)
 end
 
 # Whether the equation calls one of the kernel's inputs, as `value = f(x)` does for an input `f`.
-_is_portcall(recipe) = applicable(ReactiveKernels.kernel_sourceop_form, recipe.op) &&
-    ReactiveKernels.kernel_sourceop_form(recipe.op) === :portcall
-function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @nospecialize(bindings::NamedTuple);
+_is_portcall(recipe) = ReactiveKernels.calls_input(recipe)
+Base.@nospecializeinfer function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @nospecialize(bindings::NamedTuple);
         requested=getfield(spec,:port_order), names=_phase_names(spec), prefix=nothing, absent=Symbol[])
-    graph, ports, order = getfield(spec,:graph), getfield(spec,:ports), getfield(spec,:port_order)
-    have = [ports[n] for n in getfield(spec,:have_names) if n ∉ absent]
+    graph, ports, order = _spec_graph(spec), _spec_ports(spec), getfield(spec,:port_order)
+    have = [ports[n] for n in _spec_have(spec) if n ∉ absent]
     want = [ports[n] for n in order if n in requested]
     plan = ReactiveKernels.plan(graph; have, want)
     id(v) = ReactiveKernels.canon_id(graph, v.id)
@@ -553,7 +698,7 @@ For a dense real SPD matrix, a published Cholesky factor is a
 `L` satisfying `A = L * L'`.
 """
 function compile_state_transition(state::ReactiveKernels.KernelSpec, update!::_KernelRoutine,
-        inputs::NamedTuple; outputs=Tuple(getfield(state, :want_names)), bindings=(;), hints=(;), cache_mode=:auto,
+        inputs::NamedTuple; outputs=Tuple(_spec_want(state)), bindings=(;), hints=(;), cache_mode=:auto,
         size_comparisons=:runtime)
     _compile_state_transition(state, update!, inputs; outputs, bindings, hints, cache_mode, size_comparisons)
 end

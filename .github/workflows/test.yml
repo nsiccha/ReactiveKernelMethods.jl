@@ -117,6 +117,11 @@ jobs:
       # runner's own processor. For x86 only: a job on another architecture
       # needs its own value.
       JULIA_CPU_TARGET: 'haswell,-rdrnd'
+      # The routines that OpenBLAS takes. By itself it chooses them for the
+      # runner's processor, and with AVX-512 its `dot` rounds differently in the
+      # last digit: a test passed on an EPYC 9V74 and failed on an EPYC 7763.
+      # Set the same variable to repeat a run of this workflow elsewhere.
+      OPENBLAS_CORETYPE: 'Haswell'
     steps:
       - uses: actions/checkout@v7
         with:

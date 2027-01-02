@@ -91,7 +91,7 @@ const PYTHON_NUMERICS = Dict(
             "tangents, the carried density terms, Newton re-optimization of unit copies, the loading update " *
             "and the optimizer's loop",
         names=["jax.custom_jvp", "jax.lax.cond", "jax.lax.fori_loop", "jax.lax.map", "jax.lax.scan",
-            "jax.value_and_grad", "jnp.all", "jnp.any", "jnp.arange", "jnp.argmax", "jnp.array",
+            "jax.value_and_grad", "jax.vjp", "jnp.all", "jnp.any", "jnp.arange", "jnp.argmax", "jnp.array",
             "jnp.atleast_1d", "jnp.concatenate", "jnp.dot", "jnp.empty", "jnp.full_like", "jnp.isfinite",
             "jnp.isnan", "jnp.log", "jnp.maximum", "jnp.moveaxis", "jnp.ndim", "jnp.pad", "jnp.reshape",
             "jnp.sum", "jnp.tril", "jnp.vdot", "jnp.where", "jnp.zeros", "jnp.zeros_like"]),
@@ -162,17 +162,17 @@ const RK_PRIVATE = Dict(
     :ADDerivativeKernel => 1, :_GatherStep => 1, :_KernelOmittedArgument => 1, :_KernelPreparedChild => 1,
     :_KernelSignatureCallable => 2, :_KernelSource => 2, :_KernelSourceOp => 1, :_KernelSplit => 1,
     :_MatMulStep => 1, :_MaterializeStep => 1, :_constructor_closure => 1,
-    :_kernel_bind_call => 2, :_kernel_call_formals => 1, :_kernel_eval_construction => 1, :_kernel_eval_definition => 1,
+    :_kernel_bind_call => 2, :_kernel_call_formals => 1, :_kernel_eval_definition => 1,
     :_native_mul => 1,
     # `_julia_math_step`, which writes a copy that ReactiveKernels put in straight into the result.
     :_owned_copy => 1,
-    :_recipe_source_names => 4, :_record_struct => 3, :_source_captures => 2, :_source_record => 2,
+    :_record_struct => 3, :_source_captures => 1, :_source_record => 1,
     # `_traced_example` checks whether a positional or keyword method has a
     # recorded @traceable body before inferring its result on array inputs.
     :_traceable_source => 1, :_traceable_keyword_source => 1,
     # `_written_names`, which asks the check of writes about a text in the author's words.
     :_written_values => 1,
-    :_stable_generated_name => 1, :kernel_sourceop_form => 2,
+    :_stable_generated_name => 1,
 )
 
 # Names that `src/` and `ext/` take from ReactiveKernels only where it has
@@ -222,7 +222,7 @@ const RK_FIELD_READS = Dict(
     # (target). `_asked_module` and `_without_macros` read the module of _KernelSourceOp (mod).
     "src/kernel_static.jl" => [:graph => 1, :have_names => 1, :mod => 2, :plan => 1, :ports => 1, :target => 1,
         :want_names => 1],
-    "src/kernel_transition.jl" => [:graph => 4, :have_names => 5, :port_order => 4, :ports => 5, :want_names => 1],
+    "src/kernel_transition.jl" => [:graph => 2, :have_names => 4, :port_order => 4, :ports => 3, :want_names => 1],
     # `_is_dead_literal_compute`, which asks whether a kernel is one literal.
     "src/resolve_liveness.jl" => [:graph => 1],
     # `_kernel_line`, which reads the line of a kernel of one equation for the words of a refusal.
@@ -233,6 +233,8 @@ const RK_FIELD_READS = Dict(
     # ReactiveKernels' own `getproperty`, which Julia compiles once for each
     # kernel's specification.
     "src/resolve_method.jl" => [:graph => 2, :ports => 1],
+    # `_station_pull_slope`, which gives the derivative of a kernel the kernel's inputs.
+    "src/svi_station_terms.jl" => [:have_names => 1],
     # `_sampler_binding`, which makes a kernel of the module a kernel of a method, with its inputs and results.
     "src/sampler_transition.jl" => [:have_names => 1, :want_names => 1],
     # `_kernel_parts`, for the layouts and the types of a kernel's results; `_default_wanted`, which names an argument

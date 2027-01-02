@@ -458,10 +458,11 @@ end
         @test out.spare == spare
     end
 end
-@testset "the name of an argument takes no other stream, held as $held" for (held, state) in (
+# In Julia the line changes nothing outside the update, and nothing in it reads the name after that.
+@testset "an update that gives its argument another stream and leaves it at that is refused, held as $held" for (held, state) in (
         ("a record", restarts), ("one value", holds_restarts), ("a record beside one value", mixes_restarts))
-    @test_throws "`r = ...` in `set_to!` gives another value to `r`, an argument that was told a named tuple or a stream. In " *
-        "Julia the name stands for the new value from there on, and the caller's value stays as it is" compile_state_transition(
+    @test_throws "`set_to!` assigns `r`, the name of one of its arguments, in `r = q`, and nothing else in it reads `r` after " *
+        "that" compile_state_transition(
             state, :by_name!, (; rng=random_stream(7, 2), spare=random_stream(9, 5), x=0.0); outputs=(:x, :rng, :spare))
 end
 # Up to 0.1.98 `r` had the counter from before the write, where Julia reads 0.
@@ -625,20 +626,22 @@ end
         @test out.rng == random_stream(7, 2)
     end
 end
-# A free update has every name that it assigns to itself. With `r = (; r..., counter=0)` the stream that the default of
-# `r` names would stay where it is without a word, where an update of a state writes it with the same line. The line is
-# refused in the same words however the build holds the stream.
-@testset "a free update does not assign the name of an argument whose default names a stream, held as $held" for (held, state) in
+# `r = (; r..., counter=0)` gives the name of an argument another stream, and the one that its default names stays where it is,
+# as in Julia. The values are the same however the build holds the stream.
+@testset "an update gives the name of an argument another stream than its default names, held as $held" for (held, state) in
         (("a record", starts_anew), ("one value", starts_anew_whole))
-    @test_throws "`r = ...` in `start_anew!` gives another value to `r`, an argument whose default names a named tuple or a " *
-        "stream. A free update has every name that it assigns to itself, so the value that the default names would stay as " *
-        "it is. Write `copy!(r, ...)` to give it the fields of another value, assign the fields that change, as in " *
-        "`r.field = value`, or give the new value a name of its own" compile_state_transition(
-            state, :go!, (; x=.5, rng=random_stream(7, 2)); outputs=(:x, :rng))
+    step = compile_state_transition(state, :go!, (; x=.5, rng=random_stream(7, 2)); outputs=(:x, :rng))
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ .5 + random_normal(7, 0)
+        @test out.rng == random_stream(7, 2)
+    end
 end
-@testset "nor where the default names a stream in a part of the state" begin
-    @test_throws "`r = ...` in `start_deep!` gives another value to `r`, an argument whose default names a named tuple or a " *
-        "stream" compile_state_transition(starts_deep, :go!, (; x=.5, pack=(; rng=random_stream(7, 2))); outputs=(:x, :pack))
+@testset "and where the default names a stream in a part of the state" begin
+    step = compile_state_transition(starts_deep, :go!, (; x=.5, pack=(; rng=random_stream(7, 2))); outputs=(:x, :pack))
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ .5 + random_normal(7, 0)
+        @test out.pack.rng == random_stream(7, 2)
+    end
 end
 
 # The build knows no fields of `made` where an update is called, and asks `stream_at` for them where the update draws from
@@ -1234,20 +1237,25 @@ end
     step = part_alike(:other!; kw...)
     @test values(run!(step)) == values(transition!(prepare_julia(step))) == (1.5, 1)
 end
-# With `hints` for `made` the build knows at the call that `r` holds a stream, and refuses `r = mine`. A draw from the copy
-# is refused in the same words, whichever of the two the build meets.
+# With `hints` for `made` the build knows at the call that `r` holds a stream, and builds `r = mine`. A draw from `r` that can
+# come before it is one from the caller's stream, and is refused with `hints` and without.
+before_anew(name) = "`$name` gives its argument `r` another value in one line, and in another one it writes a field of `r`, copies " *
+    "onto it or draws from it where `r` can still be what the call gave. In Julia that changes the caller's value"
 @testset "a method without `!` draws from the name of an argument that it assigns: $update" for (update, name) in
         ((:own!, "noise"), (:own_left_out!, "noise_left_out"), (:own_second!, "noise_second"),
         (:own_by_update!, "noise_by_update"), (:own_restreamed!, "noise_restreamed")), kw in
         ((;), (; hints=(; made=random_stream(0))))
-    @test_throws "`r = ...` in `$name` gives another value to the name of an argument that holds a named tuple or a stream. " *
-        "Give the new value a name of its own" part_alike(update; kw...)
+    @test_throws isempty(kw) ? "`r = ...` in `$name` gives another value to the name of an argument that holds a named tuple or a " *
+        "stream. Give the new value a name of its own" : before_anew(name) part_alike(update; kw...)
 end
 @testset "a free update draws from the name of an argument that it assigns: $update" for (update, name, whose) in
         ((:free!, "noise_free!", "that was told"), (:free_left_out!, "noise_free_left_out!", "whose default names"),
         (:free_after!, "noise_free_after!", "that was told")), kw in ((;), (; hints=(; made=random_stream(0))))
-    @test_throws "`r = ...` in `$name` gives another value to `r`, an argument $whose a named tuple or a stream. A free " *
-        "update has every name that it assigns to itself" part_alike(update; kw...)
+    # In `noise_free_after!` the draw comes after `r = mine`, and `mine` is the caller's stream under a second name.
+    known = update === :free_after! ? "`$name` gives the stream `mine` a second name, `r`, and the method draws from `r` and uses " *
+        "another name of that stream as well" : before_anew(name)
+    @test_throws isempty(kw) ? "`r = ...` in `$name` gives another value to `r`, an argument $whose a named tuple or a stream. A " *
+        "free update has every name that it assigns to itself" : known part_alike(update; kw...)
 end
 @testset "a method without `!` draws from the name of an argument after it gave the name another stream" begin
     step = part_alike(:own_anew!)

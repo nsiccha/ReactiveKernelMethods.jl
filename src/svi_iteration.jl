@@ -2,13 +2,14 @@
 # (design/svi-source.md, pieces 4 and 5, with the optimizer step that
 # src/minibatch_svi.jl composes today from 81 `step!` entries).
 #
-# Not yet included by the module, and never run. Written by reading `block`
-# and `one` in `_build` and in `bind_buckets` of python/rkm_svi.py and
-# `minibatch_svi_method`. This text replaces them, the gather, scatter and
-# one-line kernels of src/minibatch_svi.jl, and the Python that joins the
-# terms, the fields and the Newton copies to an iteration. What it needs that
-# RKM does not have yet, and what is open where the pieces meet, is listed at
-# the end of the file.
+# No fit runs this text yet. The whole iteration builds for the Gaussian
+# stations of test/brm_svi_iteration.jl while the fit explores. Written by
+# reading `block` and `one` in `_build` and in `bind_buckets` of
+# python/rkm_svi.py and `minibatch_svi_method`. This text is to replace them,
+# the gather, scatter and one-line kernels of src/minibatch_svi.jl, and the
+# Python that joins the terms, the fields and the Newton copies to an
+# iteration. What is open where the pieces meet is listed at the end of the
+# file.
 #
 # The fit is a state (`_svi_fit`). It holds a Gaussian factor of the D globals,
 #
@@ -89,10 +90,9 @@
 #
 # A text calls a method of another state with that state first. The fit hands
 # the parts that a group's methods call (`target`, `packed`, `readers`,
-# `sweeps`) to those methods. BRM's kernels (`problem.kernels`) and the two
-# kernels of this file without methods (`_pair_terms` as `pair_terms`,
-# `_site_totals` as `site_totals`) are the same for the whole build: they are
-# called by name and bound where the method is built.
+# `sweeps`) to those methods. BRM's kernels (`problem.kernels`) are the same
+# for the whole build: they are called by name and bound where the method is
+# built.
 #
 # The fit holds no equation besides the ones that declare its parts. A
 # quantity over several groups, such as `entropy_sum`, is a stored value that
@@ -105,8 +105,7 @@
 # half the difference of the slopes in its coordinates, which estimates the
 # curvature; and its slope in its control logits, averaged over the 2J points.
 # (`_brm_svi_unit_design_terms`. It replaces `_svi_design_terms` and
-# `_svi_center_gradient` of src/minibatch_svi.jl, with names for the results.
-# A method calls it as `pair_terms`.)
+# `_svi_center_gradient` of src/minibatch_svi.jl, with names for the results.)
 @kernel _pair_terms(at_plus, at_minus) = begin
     pairs = length(at_plus.values)
     value = sum(at_plus.values .+ at_minus.values) / (2 * pairs)
@@ -164,7 +163,7 @@ end
         design = noise
         if bucket.structured
             offsets = reshape(structured_offset(factor.log_scale, factor.loading, noise[1:d], noise[d+1:end]), d, 1)
-        elseif d == 0
+        elseif length(center) == 0
             offsets = noise
         else
             if bucket.orthogonal
@@ -253,8 +252,9 @@ end
         half_difference, curvature, center = zeros(d, pairs, B), zeros(d, d, B), zeros(d, B)
         logits = stations.logits[:, batch.index]
         control_gradient = zero(logits)
-        zeta = zeros(0, B)
-        if !isnothing(coupling)
+        if isnothing(coupling)
+            zeta = zeros(0, B)
+        else
             zeta = zeros(size(coupling.loading, 2), B)
         end
         baseline = zeros(d, B)
@@ -291,7 +291,7 @@ end
             points = slot_design(around, factor, noise)
             at_plus = station_terms(g, points.plus, i, logits[:, k], k; target, packed, readers, sweeps, frame)
             at_minus = station_terms(g, points.minus, i, logits[:, k], k; target, packed, readers, sweeps, frame)
-            summed = pair_terms(at_plus, at_minus)
+            summed = _pair_terms(at_plus, at_minus)
             value[k], local_gradient[:, k], global_gradient[:, k] = summed.value, summed.local_gradient, summed.global_gradient
             half_difference[:, :, k], control_gradient[:, k] = summed.half_difference, summed.control_gradient
             finite_value[k], finite_gradient[k] = summed.finite_value, summed.finite_gradient
@@ -360,7 +360,7 @@ end
         else
             widths = dense_logsd(factor.precision)
         end
-        controls = centering_control.(stations.logits[:, i])
+        controls = [centering_control(x) for x in stations.logits[:, i]]
         if isnothing(coupling)
             return vcat(mean, widths, controls)
         else
@@ -388,15 +388,18 @@ end
         for k in eachindex(batch.index)
             batch.mask[k] || continue
             i = batch.index[k]
-            mean, factor = stations.mean[:, i], station_factor(i)
-            next_mean, next = mean, factor
+            mean = stations.mean[:, i]
+            factor = station_factor(i)
+            next_mean = mean
+            next = factor
 
             if bucket.structured
                 noise = batch.normals[:, k]
                 moments = (; moment=optimizer.moment[:, i], variance=optimizer.variance[:, i], count=optimizer.count[i])
                 stepped = structured_step(mean, factor, moments, terms.local_gradient[:, k], terms.half_difference[:, :, k],
                     noise, beta1, beta2, structured_rate, structured_rank, clip_multiplier)
-                next_mean, next = stepped.next_mean, stepped.factor
+                next_mean = stepped.next_mean
+                next = stepped.factor
                 stations.log_scale[:, i], stations.loading[:, :, i] = next.log_scale, next.loading
                 optimizer.moment[:, i], optimizer.variance[:, i] = stepped.moment, stepped.variance
                 optimizer.count[i] = stepped.count
@@ -404,11 +407,12 @@ end
                 stations.entropy[i] = stepped.entropy
                 finite[k] = finite[k] & all(isfinite.(stepped.moment)) & all(isfinite.(stepped.variance)) &
                     all(isfinite.(next.log_scale)) & all(isfinite.(next.loading))
-            elseif d > 0
+            elseif size(stations.mean, 1) > 0
                 noise = batch.normals[:, :, k]
                 stepped = dense_step(mean, factor, terms.local_gradient[:, k], terms.half_difference[:, :, k],
                     terms.curvature[:, :, k], noise, positive, rate, trust, mean_trust)
-                next_mean, next = stepped.next_mean, stepped.factor
+                next_mean = stepped.next_mean
+                next = stepped.factor
                 stations.root[:, :, i], stations.precision[:, :, i] = next.root, next.precision
                 stations.entropy[i] = stepped.entropy
                 finite[k] = finite[k] & all(isfinite.(next.root)) & all(isfinite.(next.precision))
@@ -433,7 +437,8 @@ end
             # before its step.
             if !isnothing(coupling)
                 tie = coupling.loading[:, :, i]
-                link = _station_coupling(tie, coupling.noise[:, i], coupling.updates[i], bucket.rows[:, i])
+                link = _station_coupling(tie, coupling.noise[:, i], coupling.updates[i], bucket.rows[:, i], bucket.structured,
+                    bucket.scaled, bucket.subset)
                 # The coupling's text calls a structured factor's loading `low_rank`.
                 if bucket.structured
                     before = (; log_scale=factor.log_scale, low_rank=factor.loading)
@@ -502,7 +507,7 @@ end
         of_mean, of_log_scale = gradient[1:D], gradient[D+1:2*D]
         of_loading = reshape(gradient[2*D+1:end], size(loading))
         moved = [site_gradient(mean[p], log_scale[p], totals.precision[p], totals.pull[p], of_mean[p], of_log_scale[p])
-                 for p in 1:D]
+                 for p in eachindex(mean)]
         gradient = vcat([m.mean for m in moved], [m.log_scale for m in moved],
             vec(site_loading_gradient(loading, totals.precision, of_loading)))
     end
@@ -512,10 +517,16 @@ end
     mean_scale = ifelse.(whiten, exp.(log_scale), 1.0)
     step_scale = global_step_scale(log_scale, loading, mean_scale, rank_step)
     n = length(step_scale)
-    scaled = step_scale .* gradient
-    if r > 0
-        along = whiten ? global_mean_projection(loading, gradient[1:D]) : zeros(r)
-        scaled = vcat(scaled, along)
+    own = step_scale .* gradient
+    if size(loading, 2) > 0
+        if whiten
+            along = global_mean_projection(loading, gradient[1:D])
+        else
+            along = zeros(r)
+        end
+        scaled = vcat(own, along)
+    else
+        scaled = own
     end
 
     # Adam's variance bounds the step from the second step on.
@@ -529,7 +540,7 @@ end
 
     x = vcat(mean, log_scale, vec(loading)) .+ step_scale .* step[1:n]
     next_mean = x[1:D]
-    if r > 0 && whiten
+    if size(loading, 2) > 0 && whiten
         next_mean = next_mean .+ global_mean_displacement(loading, step[n+1:end], rate)
     end
     factor.mean = next_mean
@@ -560,7 +571,7 @@ end
 # under the names of BRM's kernels (`scale`, `V`, `lower`, `logdet_cov`).
 # `site_tables` holds the arrays of the reader sites and
 # `site_slot[p]` the sparse coordinate of global p or 0; both are `nothing`
-# without sites. `drawn` holds the storage of the readers' draws: `offset`
+# without sites. `readers` holds the storage of the readers' draws: `offset`
 # has one entry per station that the model names and is read at
 # `model.owners[i]`, and `values` holds the draws of the slots in turn.
 # `packed_tables` and `shared_plans` belong to packed fields: the table of
@@ -570,16 +581,16 @@ end
 # whole, so the section that a fit starts from holds every field that the
 # sweep's `prepare!` assigns, in the shapes of a batch's plan
 # (src/svi_sweep.jl). A fit has fields of one kind or none, and what it does
-# not have is `nothing`.
+# not have is `nothing`. The build takes the centering names of each bucket
+# from `constants.names`, with `nothing` for a bucket without a plan.
 @kernel _svi_fit(factor, average, entropy_sum, refused, buckets, models, stations, couplings, controls, optimizers,
-        averages, plans, priors, frozen, site_tables, site_slot, drawn, packed_tables, shared_plans, swept_tables,
+        averages, plans, priors, names, frozen, site_tables, site_slot, readers, packed_tables, shared_plans, swept_tables,
         sections) = begin
     groups = map(_group, buckets, models, stations, couplings, controls, optimizers, averages)
-    targets = map(_stations, models, plans, priors)
+    targets = map(_stations, models, plans, priors, names)
     sites = isnothing(site_tables) ? nothing : _reader_sites(site_tables.precision, site_tables.pull, site_tables.seen,
         site_tables.precision_sum, site_tables.pull_sum, site_tables.offsets, site_tables.coordinate,
         site_tables.position)
-    readers = isnothing(drawn) ? nothing : _field_readers(drawn.offset, drawn.values)
     packed = isnothing(packed_tables) ? nothing : map(_packed_field, packed_tables)
     sweeps = isnothing(swept_tables) ? nothing : map(_field_sweep, swept_tables, sections)
 
@@ -615,7 +626,7 @@ end
         refused_global_value, refused_global_gradient = false, false
         bad_value, bad_gradient = fill(false, B), fill(false, B)
         narrow_factor, narrow_slots, narrow_reader = false, fill(false, B), 0
-        trials, globals_record, stations_record = zeros(Int, B), zeros(2 * D), zeros(record_width, B)
+        trials, globals_record, stations_record = fill(0, B), zeros(2 * D), zeros(record_width, B)
         if refused
             return (; elbo, finite, valid, refused_global_value, refused_global_gradient, refused_station_value=bad_value,
                 refused_station_gradient=bad_gradient, narrow_factor, narrow_slots, narrow_reader, trials,
@@ -723,7 +734,7 @@ end
         else
             visit!(sites; batch=sites_batch.batch, mean=factor.mean, log_scale=factor.log_scale, draw=g, epsilon,
                 gradient=slope, step=sites_batch.step, scale=sites_batch.scale)
-            totals = site_totals(sites.precision_sum, sites.pull_sum, site_slot)
+            totals = _site_totals(sites.precision_sum, sites.pull_sum, site_slot)
         end
 
         # The globals step on the global term's slope plus the batch's weighted
@@ -752,7 +763,7 @@ end
             average.loading = running_average(average.loading, factor.loading, rates.count)
         end
         if history
-            widths = [marginal_logsd(factor.log_scale[p], factor.loading[p, :]) for p in 1:D]
+            widths = [marginal_logsd(factor.log_scale[p], factor.loading[p, :]) for p in eachindex(factor.mean)]
             globals_record = vcat(factor.mean, widths)
         end
         return (; elbo, finite, valid, refused_global_value, refused_global_gradient, refused_station_value=bad_value,
@@ -767,8 +778,8 @@ end
         trace = (; elbo=zeros(T), finite=fill(true, T), valid=fill(true, T),
             refused_global_value=fill(false, T), refused_global_gradient=fill(false, T),
             refused_station_value=fill(false, B, T), refused_station_gradient=fill(false, B, T),
-            narrow_factor=fill(false, T), narrow_slots=fill(false, B, T), narrow_reader=zeros(Int, T),
-            trials=zeros(Int, B, T), globals=zeros(2 * D, T), stations=zeros(record_width, B, T))
+            narrow_factor=fill(false, T), narrow_slots=fill(false, B, T), narrow_reader=fill(0, T),
+            trials=fill(0, B, T), globals=zeros(2 * D, T), stations=zeros(record_width, B, T))
         for t in 1:T
             row = iteration!(; batches=map(batch -> at(batch, t), batches), weights=weights[:, t],
                 epsilon=epsilon[:, t], eta=eta[:, t], sites_batch=isnothing(sites_batch) ? nothing : at(sites_batch, t),
@@ -824,9 +835,9 @@ end
 #   given). The build goes by what the call can write, not by the `!`, and
 #   refuses a cell whose call writes a field of a part or an argument.
 #   Construct 5;
-# - an entry of a list of parts at a literal index, or at an integer given in
-#   `constants`, is that part (`targets[1]`). An index of the run is refused.
-#   Construct 1;
+# - an entry of a list of parts at a literal index is that part
+#   (`targets[1]`). Any other index is refused, also an integer given in
+#   `constants`, which no text here needs. Construct 1;
 # - a part that is there or not by a choice of the build
 #   (`sites = isnothing(site_tables) ? nothing : _reader_sites(...)`), with
 #   fields of a record of its holder as inputs. Construct 4;
@@ -839,15 +850,6 @@ end
 #   and may have another shape for each part. It is not read after the loop.
 #   A name assigned before the loop is the method's and keeps one shape.
 #   Construct 1.
-#
-# From the same reading, for which no line of this text changes: a
-# slice inside an expression in a round (`terms.local_gradient[:, k] .-
-# terms.baseline[:, k]`) and `x[i] += v` do not build in RKM 0.1.91 and are
-# repaired in the front end; and the build calls the rounds of a counted loop
-# `count` and `index`, which a state's input of that name breaks. No state of
-# this text has such an input: `count` of `batch_step!` is an argument and
-# `count` of `_global_step!` a name of its text, and the build's names avoid
-# both.
 #
 # The loop of `batch_step!` runs in order until ReactiveKernels can run the
 # rounds of such a loop together (decided on 23 December: an author
@@ -881,12 +883,6 @@ end
 #   fields for the baseline, and with them for the sweep's term. A bound name
 #   is one kernel, so they have two names: `station_pull_slope` and
 #   `swept_pull_slope` (src/svi_station_terms.jl).
-# - The names that a method without `!` assigns. In RKM 0.1.91 they are fields
-#   of the state, shared by its methods. `point_term`, `station_terms` and
-#   `batch_terms` are written as if such a name lives for one call, as in the
-#   terms' centering text, and that is the decided rule: such a method owns
-#   the names it assigns, one set for each call. The front end gets it in
-#   a commit of its own, which this text needs before it is first built.
 # - Where a BRM kernel returns several numbers without names
 #   (`dense_update`, `structured_adam`), this text reads them by position in
 #   one destructuring; `site_gradient` it reads by name. RKM names them once

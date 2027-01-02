@@ -24,6 +24,7 @@ function _StatefulJAXEmitter(graph; has_between=false)
     used = Set(["state", "states", "value", "values", "valid", "iteration", "carry",
         "counted_step", "test_condition", "computed_outputs", "ready", "bindings"])
     has_between && union!(used, ("requested", "checkify", "_scalar_like"))
+    any(c -> c isa _EntryRoom, graph.conditions) && push!(used, "checkify")
     fields = Dict(q.name => ReactiveKernels.Emission.python_identifier(used, q.name) for q in graph.quantities)
     _StatefulJAXEmitter(graph, fields, Any[], String[], Set{String}(), copy(used))
 end
@@ -558,6 +559,7 @@ function _jax_module(method::MethodSpec, quorum; float_type, runtime_checks=:rai
         Sequence(method.body, Materialize(quorum.between_when), between)
     e = _StatefulJAXEmitter(_without_unread_values(method, instructions; between); has_between=!isnothing(between))
     run = IOBuffer()
+    any(c -> c isa _EntryRoom, e.graph.conditions) && println(run, "from jax.experimental import checkify\n")
     println(run, "def run(state):")
     # A branch that the build decided by a size or a type: what this trace
     # holds for the entries decides it the same way, as in the module of a
@@ -614,6 +616,9 @@ function _jax_module(method::MethodSpec, quorum; float_type, runtime_checks=:rai
         field = e.fields[q.name]
         invalidated = [e.graph.index[n]-1 for n in invalidated_by(e.graph, q.name)]
         println(out, "def _write_$field(state, value):\n    values, valid = state")
+        for condition in _rooms_of(e.graph, q.name)
+            _written_python_check(out, "    ", condition, n -> n === q.name ? "value" : "values[$(e.graph.index[n] - 1)]")
+        end
         if !isempty(invalidated)
             println(out, "    valid = valid.at[jnp.array(", repr(invalidated), ")].set(False)")
         end

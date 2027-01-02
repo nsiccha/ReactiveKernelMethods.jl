@@ -82,7 +82,20 @@ struct _EntryFixed
     value::_EntryPath
     fixed::Union{Bool,Integer,Symbol,Nothing}
 end
-const _EntryCondition = Union{_EntryComparison,_EntryShape,_EntryType,_EntryKind,_EntryRange,_EntryFixed}
+# The array has an entry for each count up to `value`. A text declares it with that input as its length
+# (`_KeptLength`), and it was made before the call, as the workspace of a state, with the number of that time. `base` is
+# 0 where the length is the number itself, and the base of the power otherwise, as in `2^max_depth`.
+struct _EntryRoom
+    value::_EntryPath
+    base::Int
+    array::Symbol
+end
+const _EntryCondition = Union{_EntryComparison,_EntryShape,_EntryType,_EntryKind,_EntryRange,_EntryFixed,_EntryRoom}
+
+# The conditions that a run with these inputs tests. One of room compares two inputs, and neither becomes an input for its
+# sake: a program that takes only one of them tests nothing.
+_conditions_at_entry(graph, inputs) = any(c -> c isa _EntryRoom, graph.conditions) ?
+    filter(c -> !(c isa _EntryRoom) || c.value.name in inputs && c.array in inputs, graph.conditions) : graph.conditions
 
 _entry_text(a::_EntryPath) = string(a.name, (f isa Symbol ? ".$f" : "[$f]" for f in a.fields)...)
 _entry_text(x::Int) = string(x)
@@ -97,6 +110,7 @@ end
 _entry_text(c::_EntryKind) = string("typeof(", _entry_text(c.value), ") == ", c.type)
 _entry_text(c::_EntryRange) = string(_entry_text(c.value), " in ", c.range)
 _entry_text(c::_EntryFixed) = string(_entry_text(c.value), " == ", repr(c.fixed))
+_entry_text(c::_EntryRoom) = string("size(", c.array, ", 1) >= ", c.base == 0 ? "" : "$(c.base)^", _entry_text(c.value))
 
 const _ENTRY_ADVICE = "build the method with an example of the sizes it runs at"
 const _ENTRY_TYPE_ADVICE = "build the method with an example of what it runs on (`nothing` or a value, and its type)"
@@ -116,8 +130,16 @@ _entry_message(c::_EntryRange) = "$(_entry_text(c.value)) must be in $(c.range)"
 _entry_message(c::_EntryFixed, given::String="another value") = "`constants` fixed $(_entry_text(c.value)) to " *
     "$(repr(c.fixed)) when this method was built, and the call gives $given. Build a method for that value, or leave the " *
     "field out of `constants`"
+# `found` has the two numbers, where the target can say them.
+function _entry_message(c::_EntryRoom, found::String="`$(_entry_text(c.value))` needs more entries in `$(c.array)` than the array has")
+    n = _entry_text(c.value)
+    "$found. The array was made for a smaller `$n`. Make a new state, or build again, with the larger one. In a state " *
+        "that you keep, write the larger arrays first and `$n` after them"
+end
+_room_found(c::_EntryRoom, n, rows) = "`$(_entry_text(c.value))` is $n in this call, which needs " *
+    "$(c.base == 0 ? "" : "$(c.base)^")$n entries in `$(c.array)`, and the array has $rows"
 # A size that does not fit is a `DimensionMismatch`, a value of another kind or out of its range an `ArgumentError`.
-_entry_error(::Union{_EntryComparison,_EntryShape}) = DimensionMismatch
+_entry_error(::Union{_EntryComparison,_EntryShape,_EntryRoom}) = DimensionMismatch
 _entry_error(::Union{_EntryType,_EntryKind,_EntryRange,_EntryFixed}) = ArgumentError
 # Why a program takes the entry `name` as an input though it may read it nowhere.
 function _entry_reason(conditions, name::Symbol)
@@ -157,16 +179,25 @@ function _entry_holds(c::_EntryFixed, get)
     x = _entry_value(c.value, get)
     x isa _EntryMissing || isequal(x, c.fixed)
 end
+# The largest number whose entries an array with `rows` of them has room for.
+_most_for(rows::Int, base::Int) = base == 0 ? rows : ndigits(rows; base) - 1
+# What is no integer or no array is refused where it is used.
+function _entry_holds(c::_EntryRoom, get)
+    n, array = _entry_value(c.value, get), get(c.array)
+    !(n isa Integer && array isa AbstractArray) || n <= _most_for(size(array, 1), c.base)
+end
 function _check_entry(conditions, get)
     for c in conditions
         _entry_holds(c, get) && continue
         c isa _EntryFixed && _refuse_fixed(c, _entry_value(c.value, get))
+        c isa _EntryRoom && _refuse_room(c, _entry_value(c.value, get), size(get(c.array), 1))
         throw(_entry_error(c)(_entry_message(c)))
     end
     nothing
 end
 @noinline Base.@nospecializeinfer _refuse_fixed(c::_EntryFixed, @nospecialize(given)) =
     throw(_entry_error(c)(_entry_message(c, repr(given))))
+@noinline _refuse_room(c::_EntryRoom, n::Integer, rows::Int) = throw(_entry_error(c)(_entry_message(c, _room_found(c, n, rows))))
 
 # As Julia code, for a call whose records were checked against their
 # prototypes: `access(name)` is the code that gives the value of an entry.
@@ -183,6 +214,9 @@ _entry_expr(c::_EntryFixed, access) = :(isequal($(_entry_expr(c.value, access)),
 _entry_check(c::_EntryCondition, access) =
     :($(_entry_expr(c, access)) || throw($(_entry_error(c))($(_entry_message(c)))))
 _entry_check(c::_EntryFixed, access) = :($(_entry_expr(c, access)) || $_refuse_fixed($c, $(_entry_expr(c.value, access))))
+_entry_expr(c::_EntryRoom, access) = :($(_entry_expr(c.value, access)) <= $_most_for(size($(access(c.array)), 1), $(c.base)))
+_entry_check(c::_EntryRoom, access) =
+    :($(_entry_expr(c, access)) || $_refuse_room($c, $(_entry_expr(c.value, access)), size($(access(c.array)), 1)))
 
 # A field of a NUTS method that keeps the size which it had at the examples of
 # its builder: `axis` of the added array `input` had `number` entries there. The
@@ -208,13 +242,16 @@ end
 # entry or a field of one that no instruction writes. `way` has every quantity that the build went through, in the
 # order it met them, each with the writes of it that the build saw, as `_number_writes!` notes them. An instruction
 # that is attached to the graph later may write one of these quantities in one of these ways and in no other
-# (`_check_kept_lengths`).
+# (`_check_kept_lengths`). `slots` are the quantities that hold the entries, one for each field, and `base` is that of
+# a power of the number (`_EntryRoom`).
 struct _KeptLength
     array::Symbol
     written::Expr
     counted::Symbol
     found::Tuple
     way::Vector{Pair{Symbol,Vector{Any}}}
+    slots::Vector{Symbol}
+    base::Int
 end
 
 # A physical layout is a scalar type, a tuple (possibly named) of layouts,

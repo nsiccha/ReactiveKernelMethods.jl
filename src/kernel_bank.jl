@@ -81,11 +81,14 @@ struct _LengthTrace{S}
     way::Vector{Symbol}                # every quantity that a trace went through, in the order it met them
 end
 _LengthTrace(source, entries, writes) = _LengthTrace(source, entries, writes, Symbol[])
-# A declaration by a name: the bank, the quantity of its length, and the text.
+# A declaration by a name: the bank, the quantity of its length, and the text. `slots` are the quantities of its
+# entries, and `base` is that of a power of the number, or 0.
 struct _BankLength
     bank::Symbol
     counted::Symbol
     written::Expr
+    slots::Vector{Symbol}
+    base::Int
 end
 # Result `place` of the `results` that an equation gives.
 struct _NumberEquation
@@ -280,7 +283,7 @@ function _check_bank_lengths(s, bodies, lengths)
         found = _length_end(t, counted, ())
         if found isa Tuple && _end_number(s, found) == s.layouts.values[x.counted]
             way = Pair{Symbol,Vector{Any}}[n => copy(get(Vector{Any}, writes, n)) for n in t.way]
-            push!(kept, _KeptLength(x.bank, x.written, counted, found::Tuple, way))
+            push!(kept, _KeptLength(x.bank, x.written, counted, found::Tuple, way, Symbol[renamed(n) for n in x.slots], x.base))
             continue
         end
         n = last(x.written.args)
@@ -292,6 +295,33 @@ function _check_bank_lengths(s, bodies, lengths)
             "array in the shape of another value starts from that value, as `zero(x)`"))
     end
     kept
+end
+
+# A length that comes from an entry can be another number in each call, and the array is made before it, so each run asks
+# whether the array has room (`_EntryRoom`). Without that an index past the end stops a run in Julia only where a run
+# gets there, and JAX reads and writes the last entry in its place.
+function _room_conditions(s, lengths::Vector{_KeptLength})
+    out = _EntryRoom[]
+    for x in lengths
+        # One entry is enough for every power of 1 or 0.
+        first(x.found) isa Symbol && (x.base == 0 || x.base > 1) || continue
+        value = _end_path(s, x.found)
+        for slot in x.slots
+            c = _EntryRoom(value, x.base, slot)
+            haskey(s.index, slot) && isnothing(s.quantities[s.index[slot]].kernel) && c ∉ out && push!(out, c)
+        end
+    end
+    out
+end
+# The entry, or the field of one, where a length ends, with the names of the fields.
+function _end_path(s, found::Tuple)
+    root, places = first(found)::Symbol, Int[Base.tail(found)...]
+    value, fields = s.layouts.values[root], Any[]
+    for k in places
+        push!(fields, value isa NamedTuple ? fieldname(typeof(value), k) : k)
+        value = getfield(value, k)
+    end
+    _EntryPath(root, Tuple(fields), Tuple(places))
 end
 
 # ---- An instruction that is attached to a built method --------------------------
@@ -434,7 +464,7 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
     stem isa Symbol && stem !== :self ||
         throw(ArgumentError("$name already names a record, so it cannot also be a bank"))
     counted = capacity isa _BankPower ? capacity.exponent : capacity
-    counted isa Symbol && push!(ctx.build.lengths, _BankLength(name, counted, written))
+    rows = Symbol[]
     function declare(field::Symbol, slot::Symbol, at::Union{Nothing,Symbol,Int})
         # A field that the build knows, as one that stands for a name of `constants`: its number is stored.
         known = _known_origin(ctx, field)
@@ -454,6 +484,7 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
             _layout_rule!(_BankLayout(capacity, name, ctx, field), ctx, (slot,), sized)
         end
         isnothing(known) || (ctx.build.kept[slot] = known)
+        push!(rows, slot)
         slot
     end
     # Each field has an array of its own, but for a quantity of a state (`state`) that has a name for reading in it: that
@@ -475,6 +506,8 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
         x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(values) : values
     end
     bank = _KernelBank(slots(like, stem), like, capacity)
+    counted isa Symbol &&
+        push!(ctx.build.lengths, _BankLength(name, counted, written, rows, capacity isa _BankPower ? capacity.base : 0))
     # A name of the call's own is gone with the call, and the bank's arrays are still to be given at entry.
     haskey(s.arguments, name) && push!(ctx.build.own_banks, bank)
     _bind_name!(s, name, bank)
@@ -535,19 +568,21 @@ Base.@nospecializeinfer function _kernel_bank_load!(s, target::Symbol, name::Sym
         _holds_record(bank.like) ? _leave_known!(s, target, dest; record=true) : _kernel_target(s, target)
     # The entry would go into the fields of what the caller holds. Any other argument is asked by `_kernel_store!`.
     dest isa NamedTuple && _check_state_argument(s, target, dest)
+    # The line gives the name a new value, as `target = (; ...)` does, and writes no field of the one that it had.
+    renews(line) = _kernel_second!(s, (_Name(target),), Any[], String[], String[], line)
     if _holds_record(bank.like) && (!_entry_fits(bank.slots, dest) || _moves_index(s.source, dest, level))
         dest === :self && throw(ArgumentError("cannot assign an entry of $name to the state"))
         if !_first_value(s, target, dest)
             entry = _clone_record!(s, _said_anew!(s, _anew_name(s, target), target), bank.like)
             return Sequence(_kernel_bank_read(s, target, name, bank, entry, level, origin),
-                _kernel_store!(s, (_Name(target),), (entry,), "", String(target), "$name[...]"))
+                renews(_kernel_store!(s, (_Name(target),), (entry,), "", String(target), "$name[...]")))
         end
         dest = _clone_record!(s, dest, bank.like)
         _bind_name!(s, target, dest)
     end
     dest isa Symbol && _own_assigned!(s, target, dest)
     _note_set!(s, target)
-    _kernel_bank_read(s, target, name, bank, dest, level, origin)
+    renews(_kernel_bank_read(s, target, name, bank, dest, level, origin))
 end
 # Whether a line gives `target`, which stands for `dest`, the first value that it has, and nobody else holds or reads one
 # there: an argument that the call gave, an input, or a value with one place (`_one_place`).

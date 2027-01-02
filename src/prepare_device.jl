@@ -108,7 +108,8 @@ host waits for the device at every step.
   that a chain gets, such as `[Float64 => 200, Int => 20, Bool => 10]`.
   Without it ReactiveKernels works
   it out from the method's steps, for every branch of the method and any number
-  of passes (`storage_bound`), with the sizes and the integers of `prototypes`.
+  of passes (`storage_bound`), with the sizes and the integers of `prototypes`
+  and for the device that `to` gives.
   For a method whose steps do not say, one run on `prototypes` is measured and
   doubled. Both ways run the kernels and the functions of `bindings` on the host,
   several times and also with other numbers than those of `prototypes`. A chain
@@ -206,7 +207,7 @@ function prepare_device(program::ResolvedMethod, @nospecialize(prototypes::Named
         if storage === nothing
             # A shared array is no storage of a chain, whatever its size.
             inputs = map(n -> n in shared ? _device_shared(examples[n]) : examples[n], program.inputs)
-            storage = _device_storage(procedure, inputs, kept_examples, functions)
+            storage = _device_storage(procedure, inputs, kept_examples, functions, to)
         end
         storage = Dict{Type,Int}(storage)
         # Leave derivative storage to ReactiveKernels, which sees all the callees.
@@ -297,12 +298,14 @@ function _device_answers(program::ResolvedMethod, @nospecialize(gradient), @nosp
     NamedTuple{kernels}(bindings), NamedTuple{functions}(bindings), get(called, cut, nothing)
 end
 
-function _device_storage(procedure, inputs::Tuple, keep::NamedTuple, externals::NamedTuple)
+# `to` tells a processor from a card. Beside a function of `bindings`, which could keep state, a processor gives some kernels
+# Julia's own arrays, and a card runs them in the chain's storage, so the two need different storage.
+function _device_storage(procedure, inputs::Tuple, keep::NamedTuple, externals::NamedTuple, to)
     try
-        ProceduresDevice.storage_bound(procedure, inputs...; keep, externals)
+        ProceduresDevice.storage_bound(procedure, inputs...; keep, externals, to)
     catch e
         e isa Procedures.ProcedureError || rethrow()
-        needed = ProceduresDevice.storage_needed(procedure, inputs...; keep, externals)
+        needed = ProceduresDevice.storage_needed(procedure, inputs...; keep, externals, to)
         [T => 2 * entries + 64 for (T, entries) in needed]
     end
 end
