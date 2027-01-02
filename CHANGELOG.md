@@ -16,9 +16,9 @@ this file. An entry that breaks something a dependant relies on says
 - A pure `@kernel` can again call a function of `bindings` with an argument that
   reads a local variable assigned more than once around the kernel, as in
   `value = told(c > 0 ? s : -s, s)`. The argument has the value that `c` has when
-  the method runs, as in Julia. 0.1.108 refused such a method when it was built.
-  The name of its own that the refusal asked for, `c_now = c`, still works and
-  fixes the value.
+  the method runs, as in Julia. Earlier versions refused such a method when it
+  was built, or kept the value that `c` had then. The name of its own that the
+  refusal asked for, `c_now = c`, still works and fixes the value.
 - The build takes no shape from such a variable. Where it finds none for the
   argument without it, as for `told(2c, s)`, it refuses and says what to write:
   an equation of its own, `a = 2c`, and an example of it in `hints`.
