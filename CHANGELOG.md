@@ -89,6 +89,25 @@ this file. An entry that breaks something a dependant relies on says
   and does not load it where warnings are errors, as with `python -W error`. Print
   a module again if you have one from an earlier version.
 
+### NUTS in JAX without a wait for the host at each step
+
+- `jax_source`, `jax_kernels` and `jax_nuts_source` take
+  `runtime_checks = :debug_check`. A failed check is then a
+  `checkify.debug_check`, which a compiled program leaves out unless the caller
+  collects it with `checkify`. On a graphics card each check of the default
+  waits for the host. **Such a module refuses less under plain `jax.jit`**: an
+  index outside an array reads another entry, and NUTS takes a transition number
+  below 1, whose draws repeat those of the step-size search. The default stays
+  `:raise`, and the fit drivers refuse a module of the new mode.
+- A NUTS call checks the number of its transition once, before it does any work,
+  and not a second time when it ends. It refuses the same numbers, with one
+  exception: a single leapfrog step (`nuts_advance_method`) also refuses the
+  largest integer where its transition does not end yet.
+- The rules `:dynamichmc` and `:stan` store the state of a leapfrog step also
+  where it diverged, and nothing reads it. Under `jax.vmap` the step therefore
+  no longer copies the arrays of the waiting subtrees.
+- Every draw and count is as before, to the last bit.
+
 ### Emitted C++, C and WebAssembly hold the round of a counted loop once
 
 - A counted loop with two exits had its first round apart in the structured

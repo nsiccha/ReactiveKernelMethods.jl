@@ -110,7 +110,9 @@ the chain's key and the number of the transition in place of a key. Its module
 draws the random numbers itself. With JAX's 64-bit mode on, pass one integer
 per chain. With it off, a `Float32` step takes a scalar Threefry key such as
 `jax.random.key(17)` and a transition number from 1 through 2147483646.
-`runtime_checks` is `:raise` or `:checkify` (see `jax_source(::ResolvedMethod)`).
+`runtime_checks` is `:raise`, `:checkify` or `:debug_check` (see `jax_source(::ResolvedMethod)`). For many chains on
+a graphics card take `:debug_check`, or each transition waits for the host. Under plain `jax.jit` the step then
+no longer refuses a traced transition number below 1, whose draws would repeat those of the step-size search.
 
 `outputs` names what the step returns: the method's own outputs, or those and
 fields of its observers, as in `outputs = (nuts_outputs(method)..., :worst)`.

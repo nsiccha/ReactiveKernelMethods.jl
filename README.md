@@ -192,6 +192,28 @@ a check is refused by JAX with `Cannot abstractly evaluate a checkify.check`;
 a function that runs none compiles as before. `jax_source`, `jax_kernels` and
 `jax_nuts_source` take the keyword; the default is `:raise`.
 
+On a graphics card every check of a `:raise` module is a wait for the host, in
+each step of a compiled loop. `runtime_checks = :debug_check` leaves the checks
+out of the compiled program: `jax.jit` and `jax.vmap` compile the module as if
+it had none, and a failed check goes unnoticed. The numbers are those of the
+other two modes. What the default refuses and such a module does not, under
+plain `jax.jit`: an index outside an array, which reads another entry, and for
+NUTS a transition number below 1, whose draws repeat those of the step-size
+search. So count the transitions from 1, and collect the checks once, for
+example in the first step of a run:
+
+```python
+from jax.experimental import checkify
+
+step = jax.jit(jax.vmap(module.transition))                        # checks nothing
+checked = jax.jit(jax.vmap(checkify.checkify(module.transition)))  # returns (error, result)
+```
+
+`error.get()` says what failed and in which chain (`at mapped index 0`, counted
+from 0), or is `None`, and `error.throw()` raises it without the chain. Collect
+inside the map, as here: around it JAX reports branches that no chain took. The
+fit drivers in `python/` refuse a module of this mode.
+
 Where chains differ in the condition of a `jax.lax.cond`, `jax.vmap` first
 copies everything that an arm reads once per chain, also the data of a target
 that all chains share. A resolved module of `:checkify` therefore writes a

@@ -360,8 +360,10 @@ function _nuts_source(::Type{T}, metric, record; example=_NUTS_EXAMPLE, chain=(;
     key = isempty(chain) ? nothing : zero(Int64)
     tape = record ? _nuts_tape(T, 1 << depth, d) : (;)
     entry = (; step_size=one(T), max_depth=depth, divergence_threshold=one(T), tape...)
+    # With a stream the method also counts the chain's transitions (`number_after`).
+    counted = isempty(chain) ? (;) : (; next_transition=1)
     results = (; kinetic_velocity=q, drift_velocity=q, momentum0=q, tree_key=key, subtree_key=key,
-        choice_key=key, forward=false, take=false)
+        choice_key=key, forward=false, take=false, counted...)
     source = _phase_source(T, metric; example, before=(; key, chain...), inputs=merge(entry, inputs),
         hints=merge(results, hints))
     _coordinate_axes!(source, (:kinetic_velocity, :drift_velocity, :momentum0))

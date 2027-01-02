@@ -160,6 +160,7 @@ def test_helper():
     assert Checks("raise").lanes is jax.vmap and Checks("raise").compiled is jax.jit
     assert Checks("checkify").lanes is lanes and Checks("checkify").compiled is compiled
     raises(lambda: Checks("nan"), ValueError, "runtime_checks is one of")
+    raises(lambda: Checks("debug_check"), ValueError, "would not see its failed checks")
     print("rkm_checks: a failed check raises under the map; a branch a chain never took does not")
 
 

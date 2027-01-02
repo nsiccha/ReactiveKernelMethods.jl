@@ -16,6 +16,8 @@ round differently).
   (``rkm_checks.lanes``, a ``jax.vmap``). Each chain has its own key and its
   own transition, and their trees end at different rounds. The time of a round
   is printed, beside that of the same chains with tapes.
+- The same step in the other two modes of the runtime checks: what a compiled
+  step calls on the host, and where a wrong number is still found.
 - The step-size search, whose momentum is the draw under number 0.
 Put RKM's ``python`` directory on PYTHONPATH.
 """
@@ -26,12 +28,14 @@ sys.dont_write_bytecode = True
 
 import importlib.util
 import json
+import re
 import time
 from pathlib import Path
 
 import jax
 
 import jax.numpy as jnp
+from jax.experimental import checkify
 import numpy as np
 from same_shape import equal
 
@@ -260,6 +264,43 @@ def check_batch(case, directory):
     print(f"batch: {chains} chains agree with Julia in {rounds} rounds, transitions done: {done}")
 
 
+def host_calls(compiled_step):
+    return len(re.findall(r'custom_call_target="[^"]*callback[^"]*"', compiled_step.as_text()))
+
+
+def check_host_calls(case, directory):
+    """A compiled step of many chains calls the host for its checks by default, and never with checks on request.
+
+    On a graphics card each such call is a wait, in every step of a compiled loop. How many there are by default is
+    for ReactiveKernels to say, which also checks every index of this kernel. nuts_stream.jl holds that the number of
+    a transition is checked once.
+    """
+    name, (advance, state) = case["stream"]["name"], batch(case, "stream", directory)
+    state, _ = advance(state)                   # a tree that a step returns, as every later one is
+    steps, compiled_steps = {}, {}
+    for mode in ("raising", "on_request"):
+        module = load(directory, f"{name}_{mode}")
+        prepared = module.prepare_data(case["max_depth"])
+        steps[mode] = lambda *args, module=module, prepared=prepared: module.transition(*args, **prepared)
+        inputs = [state[name] for name in module.INPUTS]
+        compiled_steps[mode] = jax.jit(jax.vmap(steps[mode])).lower(*inputs).compile()
+    found = {mode: host_calls(step) for mode, step in compiled_steps.items()}
+    assert found["on_request"] == 0 < found["raising"], found
+    # The same numbers, over the end of a transition.
+    for _ in range(2 ** case["max_depth"]):
+        inputs = [state[name] for name in module.INPUTS]
+        raising, on_request = (compiled_steps[mode](*inputs) for mode in ("raising", "on_request"))
+        jax.tree.map(equal, on_request, raising)
+        state, _ = advance(state)
+    # On request the program finds a wrong number in the chain that has it, and without the request it runs on.
+    wrong = [jnp.asarray(x).at[0].set(0) if name == "number" else x for name, x in zip(module.INPUTS, inputs)]
+    jax.block_until_ready(compiled_steps["on_request"](*wrong))
+    error, _ = jax.jit(jax.vmap(checkify.checkify(steps["on_request"])))(*wrong)
+    assert "counts a chain's transitions from 1" in error.get() and "at mapped index 0" in error.get(), error.get()
+    assert "at mapped index 1" not in error.get(), error.get()
+    print(f"batch: calls of the host in a compiled step: {found}")
+
+
 def report_times(case, directory, chains=1024, rounds=50, repeats=5):
     """The time of a round of many chains, with a stream and with tapes that are there already."""
     programs, times = {}, {}
@@ -290,6 +331,7 @@ def main(directory):
     check_segment(cases["segment"], directory)
     check_search(cases["search"], directory)
     check_batch(cases["batch"], directory)
+    check_host_calls(cases["batch"], directory)
     report_times(cases["batch"], directory)
 
 

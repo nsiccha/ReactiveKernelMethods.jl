@@ -164,7 +164,7 @@ run!(state, method)   # transition 1
 run!(state, method)   # transition 2: the state counts
 ```
 
-One integer belongs to one chain. The chain's transitions count from 1, and its step-size search has the number 0. A number below 1 is refused, by compiled code too: under 0 a transition would repeat the momentum of the search. A chain is therefore the same whether it is made transition by transition, in one segment or in several, or one leapfrog step at a time:
+One integer belongs to one chain. The chain's transitions count from 1, and its step-size search has the number 0. A number below 1 is refused, by compiled code too: under 0 a transition would repeat the momentum of the search. Only a JAX module written with `runtime_checks = :debug_check` takes one, unless you collect its checks with `checkify`. A chain is therefore the same whether it is made transition by transition, in one segment or in several, or one leapfrog step at a time:
 
 | Method | It takes, in place of supplied numbers | It returns, to continue from |
 | :-- | :-- | :-- |

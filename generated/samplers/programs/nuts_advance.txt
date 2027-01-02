@@ -1,4 +1,4 @@
-scheduled program: 190 instructions
+scheduled program: 189 instructions
   inputs: position, inverse_mass, control, step_size, max_depth, divergence_threshold, variates,
       transition, in_transition, momentum, num_doublings, turning, energy0, left_position,
       left_momentum, left_logdensity, left_gradient, right_position, right_momentum,
@@ -94,7 +94,7 @@ quantities
   energy = dot(momentum, velocity) / 2 - logdensity
   expanding = ((num_doublings < max_depth) & !diverged) & !turning
   #condition1 = leaf == 0
-  #condition2 = isodd(leaf >> height) & !turning
+  #condition2 = (isodd(leaf >> height) & !turning) & !diverged
   #only_saves_work1 = height > 0
   #condition3 = ((leaf == half_size) | diverged) | turning
   #condition4 = !diverged & !turning
@@ -167,7 +167,7 @@ program
       set num_doublings = 0
       set num_joined = 0
       set turning = false
-      update half_size = 2 ^ num_doublings
+      update half_size = 1 << num_doublings
       update forward = ((tree_key[1])[2])[num_doublings + 1, tree_key[2]]
       update subtree_key = ((tree_key[1])[3], tree_key[2], 1 << num_doublings)
       update choice_key = ((tree_key[1])[4])[num_doublings + 1, tree_key[2]]
@@ -224,82 +224,78 @@ program
         else: (nothing)
       update half_weight = LogExpFunctions.logaddexp(half_weight, energy_error)
       update half_accept = LogExpFunctions.logaddexp(half_accept, log_accept)
-  if diverged
-    merged: turning, pending_first, pending_last, pending_rho
-    then: (nothing)
-    else:
+  copy in parallel:
+      tree_first = momentum
+      tree_last = momentum
+      tree_rho = momentum
+      tree_v_first = velocity
+      tree_v_last = velocity
+  set height = 0
+  while #condition2
+    carried: turning, tree_first, tree_v_first, tree_last, tree_rho, tree_v_last, height,
+        #condition2
+    test:  # runs before every test of #condition2, the last one too
+      compute #condition2 = (isodd(leaf >> height) & !turning) & !diverged
+    body:
+      update waiting_first = read_slice(pending_first; dim = 1, index = height + 1)
+      update waiting_last = read_slice(pending_last; dim = 1, index = height + 1)
+      update waiting_rho = read_slice(pending_rho; dim = 1, index = height + 1)
+      update #velocity_of_80_result = inverse_mass .* waiting_first
+      copy #moving_80_value = #velocity_of_80_result
+      update #velocity_of_82_result = inverse_mass .* waiting_last
+      copy #moving_80_value_2 = #velocity_of_82_result
       copy in parallel:
-          tree_first = momentum
-          tree_last = momentum
-          tree_rho = momentum
-          tree_v_first = velocity
-          tree_v_last = velocity
-      set height = 0
-      while #condition2
-        carried: turning, tree_first, tree_v_first, tree_last, tree_rho, tree_v_last, height,
-            #condition2
-        test:  # runs before every test of #condition2, the last one too
-          compute #condition2 = isodd(leaf >> height) & !turning
-        body:
-          update waiting_first = read_slice(pending_first; dim = 1, index = height + 1)
-          update waiting_last = read_slice(pending_last; dim = 1, index = height + 1)
-          update waiting_rho = read_slice(pending_rho; dim = 1, index = height + 1)
-          update #velocity_of_80_result = inverse_mass .* waiting_first
-          copy #moving_80_value = #velocity_of_80_result
-          update #velocity_of_82_result = inverse_mass .* waiting_last
-          copy #moving_80_value_2 = #velocity_of_82_result
-          copy in parallel:
-              #moving_80_result_first = waiting_first
-              #moving_80_result_last = waiting_last
-              #moving_80_result_rho = waiting_rho
-              #moving_80_result_v_first = #moving_80_value
-              #moving_80_result_v_last = #moving_80_value_2
-          copy in parallel:
-              #join_pending!_70_value_first = #moving_80_result_first
-              #join_pending!_70_value_last = #moving_80_result_last
-              #join_pending!_70_value_rho = #moving_80_result_rho
-              #join_pending!_70_value_v_first = #moving_80_result_v_first
-              #join_pending!_70_value_v_last = #moving_80_result_v_last
-          update #join_94_rho = #join_pending!_70_value_rho .+ tree_rho
-          update #turns_95_result = (dot(#join_pending!_70_value_v_first, #join_94_rho) < 0) | (dot(tree_v_last, #join_94_rho) < 0)
-          copy #join_94_turned = #turns_95_result
-          compute #only_saves_work1 = height > 0
-          if #only_saves_work1  # only_saves_work: a target that does not test it runs `then` always
-            merged: #join_94_turned
-            then:
-              update #join_94_argument = #join_pending!_70_value_rho .+ tree_first
-              update #turns_99_result = (dot(#join_pending!_70_value_v_first, #join_94_argument) < 0) | (dot(tree_v_first, #join_94_argument) < 0)
-              copy #join_94_value = #turns_99_result
-              update #join_94_argument_2 = #join_pending!_70_value_last .+ tree_rho
-              update #turns_102_result = (dot(#join_pending!_70_value_v_last, #join_94_argument_2) < 0) | (dot(tree_v_last, #join_94_argument_2) < 0)
-              copy #join_94_value_2 = #turns_102_result
-              update #join_94_turned = (#join_94_turned | #join_94_value) | #join_94_value_2
-            else: (nothing)
-          copy in parallel:
-              #join_94_joined_first = #join_pending!_70_value_first
-              #join_94_joined_last = tree_last
-              #join_94_joined_rho = #join_94_rho
-              #join_94_joined_v_first = #join_pending!_70_value_v_first
-              #join_94_joined_v_last = tree_v_last
-          copy in parallel:
-              tree_first = #join_94_joined_first
-              tree_last = #join_94_joined_last
-              tree_rho = #join_94_joined_rho
-              tree_v_first = #join_94_joined_v_first
-              tree_v_last = #join_94_joined_v_last
-              turning = #join_94_turned
-          update height = height + 1
+          #moving_80_result_first = waiting_first
+          #moving_80_result_last = waiting_last
+          #moving_80_result_rho = waiting_rho
+          #moving_80_result_v_first = #moving_80_value
+          #moving_80_result_v_last = #moving_80_value_2
       copy in parallel:
-          #kept_109_result_first = tree_first
-          #kept_109_result_last = tree_last
-          #kept_109_result_rho = tree_rho
+          #join_pending!_70_value_first = #moving_80_result_first
+          #join_pending!_70_value_last = #moving_80_result_last
+          #join_pending!_70_value_rho = #moving_80_result_rho
+          #join_pending!_70_value_v_first = #moving_80_result_v_first
+          #join_pending!_70_value_v_last = #moving_80_result_v_last
+      update #join_94_rho = #join_pending!_70_value_rho .+ tree_rho
+      update #turns_95_result = (dot(#join_pending!_70_value_v_first, #join_94_rho) < 0) | (dot(tree_v_last, #join_94_rho) < 0)
+      copy #join_94_turned = #turns_95_result
+      compute #only_saves_work1 = height > 0
+      if #only_saves_work1  # only_saves_work: a target that does not test it runs `then` always
+        merged: #join_94_turned
+        then:
+          update #join_94_argument = #join_pending!_70_value_rho .+ tree_first
+          update #turns_99_result = (dot(#join_pending!_70_value_v_first, #join_94_argument) < 0) | (dot(tree_v_first, #join_94_argument) < 0)
+          copy #join_94_value = #turns_99_result
+          update #join_94_argument_2 = #join_pending!_70_value_last .+ tree_rho
+          update #turns_102_result = (dot(#join_pending!_70_value_v_last, #join_94_argument_2) < 0) | (dot(tree_v_last, #join_94_argument_2) < 0)
+          copy #join_94_value_2 = #turns_102_result
+          update #join_94_turned = (#join_94_turned | #join_94_value) | #join_94_value_2
+        else: (nothing)
       copy in parallel:
-          #join_pending!_70_value_2_first = #kept_109_result_first
-          #join_pending!_70_value_2_last = #kept_109_result_last
-          #join_pending!_70_value_2_rho = #kept_109_result_rho
-      update pending_first = replace_slice(pending_first; dim = 1, index = height + 1, with = #join_pending!_70_value_2_first)
-      update pending_last = replace_slice(pending_last; dim = 1, index = height + 1, with = #join_pending!_70_value_2_last)
-      update pending_rho = replace_slice(pending_rho; dim = 1, index = height + 1, with = #join_pending!_70_value_2_rho)
+          #join_94_joined_first = #join_pending!_70_value_first
+          #join_94_joined_last = tree_last
+          #join_94_joined_rho = #join_94_rho
+          #join_94_joined_v_first = #join_pending!_70_value_v_first
+          #join_94_joined_v_last = tree_v_last
+      copy in parallel:
+          tree_first = #join_94_joined_first
+          tree_last = #join_94_joined_last
+          tree_rho = #join_94_joined_rho
+          tree_v_first = #join_94_joined_v_first
+          tree_v_last = #join_94_joined_v_last
+          turning = #join_94_turned
+      update height = height + 1
+  copy in parallel:
+      #kept_109_result_first = tree_first
+      #kept_109_result_last = tree_last
+      #kept_109_result_rho = tree_rho
+  copy in parallel:
+      #join_pending!_70_value_2_first = #kept_109_result_first
+      #join_pending!_70_value_2_last = #kept_109_result_last
+      #join_pending!_70_value_2_rho = #kept_109_result_rho
+  update pending_first = replace_slice(pending_first; dim = 1, index = height + 1, with = #join_pending!_70_value_2_first)
+  update pending_last = replace_slice(pending_last; dim = 1, index = height + 1, with = #join_pending!_70_value_2_last)
+  update pending_rho = replace_slice(pending_rho; dim = 1, index = height + 1, with = #join_pending!_70_value_2_rho)
   update leaf = leaf + 1
   compute #condition3 = ((leaf == half_size) | diverged) | turning
   if #condition3
@@ -495,7 +491,7 @@ program
         merged: position, in_transition, logdensity, gradient, momentum, half_size, leaf, depth,
             acceptance_rate
         then:
-          update half_size = 2 ^ num_doublings
+          update half_size = 1 << num_doublings
           update forward = ((tree_key[1])[2])[num_doublings + 1, tree_key[2]]
           update subtree_key = ((tree_key[1])[3], tree_key[2], 1 << num_doublings)
           update choice_key = ((tree_key[1])[4])[num_doublings + 1, tree_key[2]]
