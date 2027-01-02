@@ -1,6 +1,7 @@
 # Texts that the package builds and to which it gives another value than plain Julia, without a word. Each is the
 # smallest text found for its fault, in the letters and inputs of forms.toml and texts.jl. test/against_julia.jl runs
-# them as known broken: a text that becomes right makes the test fail, and is then taken out here.
+# them as known broken: a text that becomes right makes the test fail, and then goes from `text` to `once`, whose texts
+# have to be right on every route. No text is known to be wrong now: the next one goes under `[[text]]`.
 #
 #   form      what the text shows
 #   state     lines of the state, and update, the lines of its update `go!`
@@ -9,9 +10,17 @@
 #   wrong_in  the route with the other value, "interpreter" where nothing is said
 #
 # The changelog of 0.1.97, "Known: sixteen forms that give another value than in Julia", has what stood here first. The
-# versions since then give those the value of plain Julia or refuse them. The README names the form below as one of the
-# places where the build does not see a second name.
+# versions since then give those the value of plain Julia or refuse them. The README names the places where the build does
+# not see a second name.
 
-[[text]]
+[[once]]
 form = 'a write into a column that a loop goes over'
 update = 'for el in eachcol(M); el[1] = 9.0; end'
+
+[[once]]
+form = 'a write into a row, and a way out of the loop after it'
+update = 'for el in eachrow(M); el .+= 1.0; el[1] > 4.5 && break; end; x = sum(M)'
+
+[[once]]
+form = 'a new value for the array that a loop goes over'
+update = 'for el in v; x = x + el; v = 2 .* v; end'

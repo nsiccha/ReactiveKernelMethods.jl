@@ -237,6 +237,79 @@ end
     right("act!(1.0, y)"; updates="act!(a, r) = begin\nout = a * sum(r)\ny[1] = 7.0\nend")
 end
 
+const WITH_MATRIX = (; INPUTS..., M=[1.0 2.0; 0.5 0.25; 4.0 0.125], v=[0.5, 0.25, 0.75], arr=(; at=[1.0 2.0 3.0; 4.0 5.0 6.0]))
+# In Julia the variable of `for el in eachcol(M)` shows a column of `M`. Here it has a copy, which goes back into `M` after each
+# line that writes into it.
+@testset "the variable of a loop over columns or rows is written" begin
+    right(body, outputs=(:out, :M); updates="") = @test gives_julias_values(body, outputs; updates, inputs=WITH_MATRIX)
+    @testset "$write" for write in ("el[1] = 9.0", "el .= 7.0", "el .+= 1.0", "el[1] += 1.0", "copy!(el, 2 .* el)", "copyto!(el, 2 .* el)",
+            "el[1] = two!()", "if el[1] > 1.5\nel[1] = 9.0\nelse\nel[2] = 8.0\nend", "el[1] > 1.5 && (el[1] = 9.0)",
+            "for i in 1:2\nel[i] += el[i + 0]\nend", "el[1] = 9.0\nout += sum(el) + sum(M)\nel[2] = el[1] + 1",
+            "el[1] = 9.0\nel[2] > 0.3 && continue\nel[2] = 7.0", "el[1] = 9.0\nbreak", "el[2] < 0.3 && break\nel[1] = 9.0",
+            # From its new value on the name is no column any more.
+            "el[1] = 9.0\nel = 2 .* el\nel[1] = 7.0\nout += sum(el)")
+        for over in ("eachcol(M)", "eachrow(M)")
+            right("for el in $over\n$write\nend"; updates="two!() = begin\nx += 1.0\nreturn 2.0\nend")
+        end
+    end
+    right("for (j, el) in enumerate(eachcol(M))\nel[1] = 10.0 * j\nend")
+    right("for el in eachcol(arr.at)\nel[1] = 9.0\nend\nout = arr.at[1, 2]", (:out,))
+    right("A = 2 .* M\nfor el in eachcol(A)\nel[1] = 9.0\nend\nout = sum(A)")
+    right("for el in eachcol(2 .* M)\nel[1] = 9.0\nout += sum(el)\nend")
+    right("for el in eachcol(M)\nel[1] = 9.0\nend\nfor el in eachrow(M)\nel[1] += 1.0\nend")
+    right("fills!(M)"; updates="fills!(A) = begin\nfor el in eachcol(A)\nel .= v\nend\nend")
+    for read in ("M[1, 1]", "sum(M)")
+        right("out = $read + stir!()"; updates="stir!() = begin\nfor el in eachcol(M)\nel[1] = 9.0\nend\nreturn 2.0\nend")
+    end
+    # A loop that reads alone, and one that reads a column before it is written.
+    right("for el in eachcol(M)\nout += sum(el)\nend")
+    right("for (j, el) in enumerate(eachcol(M))\nout += el[1]\nM[:, j] = v\nend")
+end
+@testset "what would miss a write by the variable of a loop, or one into its array, is refused" begin
+    puts, moves = "puts!(p) = begin\np[1] = 9.0\nend", "moves!(p) = begin\nM .= 2 .* M\nout += p[1]\nend"
+    refused(words, body; updates="") = @test_throws words build(updates, body, (:out, :M); inputs=WITH_MATRIX)
+    column(part, wrote, read) =
+        "goes over the $(part)s of `M` as `el`, writes into `$wrote`, and reads `$read` after that. In Julia `el` shows the $part"
+    refused(column("column", "el", "M"), "for el in eachcol(M)\nputs!(el)\nend"; updates=puts)
+    refused(column("row", "el", "M"), "for el in eachrow(M)\nputs!(el)\nend"; updates=puts)
+    refused(column("column", "M", "el"), "for (j, el) in enumerate(eachcol(M))\nM[:, j] = v\nout += el[1]\nend")
+    refused(column("column", "M", "el"), "for el in eachcol(M)\nmoves!(el)\nend"; updates=moves)
+    # The build cannot say whether `el` is the column, or which one.
+    refused(column("column", "el", "M"), "for el in eachcol(M)\nif c\nel = 2 .* el\nend\nel[1] = 9.0\nend")
+    refused(column("column", "el", "M"), "for (j, el) in enumerate(eachcol(M))\nj = 1\nel[1] = 9.0\nend")
+    refused("goes over the columns of `M'` as `el`, writes into `el`, and the caller gets `M` back", "for el in eachcol(M')\nel[1] = 9.0\nend")
+    refused("gives the array `el` a second name, `t`, writes into `t`", "for el in eachcol(M)\nt = el\nt[1] = 9.0\nend")
+    # What the words say to write.
+    right(body; updates="") = @test gives_julias_values(body, (:out, :M); updates, inputs=WITH_MATRIX)
+    right("for k in axes(M, 2)\nel = M[:, k]\nputs!(el)\nM[:, k] = el\nend"; updates=puts)
+    right("for k in axes(M, 1)\nel = M[k, :]\nputs!(el)\nM[k, :] = el\nend"; updates=puts)
+    right("for k in axes(M, 2)\nM[:, k] = v\nel = M[:, k]\nout += el[1]\nend")
+end
+# In Julia a loop goes on over the array that it began with, whatever the name of that array gets in a round.
+@testset "the array that a loop goes over gets another value in the loop" begin
+    right(body; updates="") = @test gives_julias_values(body, (:out, :M, :v); updates, inputs=WITH_MATRIX)
+    grows = "grows!() = begin\nv = 2 .* v\nM = 2 .* M\nend"
+    right("for e in v\nout += e\nv = 2 .* v\nend")
+    right("for e in v\nv = 2 .* v\nout += e\nend")
+    right("for (i, e) in enumerate(v)\nout += i * e\nif e < 0.3\nv = 2 .* v\nbreak\nend\nend")
+    right("for el in eachcol(M)\nM = 2 .* M\nout += el[1]\nend")
+    right("for el in eachcol(arr.at)\nout += el[1]\narr.at = 2 .* arr.at\nend")
+    right("for e in v\nfor g in v\nout += e * g\nend\nv = 2 .* v\nend")
+    # A write into the array reaches later rounds, and a new value before or after the loop is none in it.
+    right("for e in v\nout += e\nv .= 2 .* v\nend")
+    right("for i in 1:2\nfor e in v\nout += e\nend\ngrows!()\nend"; updates=grows)
+    refused(words, body; updates="") = @test_throws words build(updates, body, (:out, :M, :v); inputs=WITH_MATRIX)
+    refused("goes over `v` in a loop, and `v` gets another value in that loop", "for e in v\nout += e\ngrows!()\nend"; updates=grows)
+    refused("go over `eachcol(rounds)`", "for el in eachcol(M)\nout += el[1]\ngrows!()\nend"; updates=grows)
+    refused("goes over `v` in a loop that writes into that array and gives `v` another value as well",
+        "for (i, e) in enumerate(v)\nv[3] = 5.0\nout += e\nif i == 2\nv = 2 .* v\nend\nend")
+    refused("goes over `M'` in a loop that writes into `M`", "for el in eachcol(M')\nout += el[1]\nM[1, :] = [7.0, 7.0]\nend")
+    # What the words say to write.
+    right("rounds = copy(v)\nfor e in rounds\nout += e\ngrows!()\nend"; updates=grows)
+    right("rounds = copy(M)\nfor el in eachcol(rounds)\nout += el[1]\ngrows!()\nend"; updates=grows)
+    right("t = copy(v)\nfor (i, e) in enumerate(v)\nv[3] = 5.0\nout += e\nif i == 2\nt = 2 .* v\nend\nend\nv = t")
+end
+
 @testset "a write to a named tuple under one of two names, and a read under the other, is refused" begin
     refused(old, new, wrote, read, body, outputs=(:out,); updates="", by="go!", back=false) =
         @test_throws second("named tuple", old, new, wrote, read; by, back) build(updates, body, outputs)
@@ -1058,6 +1131,89 @@ end
             "of it. The method writes `e.q` and reads `a` after that" of_states(equations, "e = c ? p : r\ne.q = 4.0\nout = e.q + p.q")
         right(1.5, equations, "e = c ? p : r\nout = e.q")
         right(5.5, equations, "if c\ne = copy(p)\nelse\ne = copy(r)\nend\ne.q = 4.0\nout = e.q + p.q")
+    end
+end
+
+# In Julia an argument is what the call gave until the update ends. Here one that stands for a state, or for a named tuple with a
+# field that an equation computes, has the caller's quantities under it, and a read after a line that changes them is refused.
+@testset "a state that an argument holds, and a line that gives the caller's name another, $kind" for kind in ("weighed", "point")
+    equations = "inner = $kind(a, b)\nother = $kind(b, a)\n"     # `inner.u` is 1.5 and `inner.total` 6.5, `other.u` is 0.5
+    act(body, head="q") = "act!($head) = begin\n$body\nend"
+    right(value, update, call="act!(inner)") = @test gives_out(value, equations * update, call)
+    refused(read, update, call="act!(inner)"; of="inner", by="act!", given=equations) = @test_throws "`$by` reads `$read` after a " *
+        "line that gives `$of` another state. The call gave `$of` for `$(first(split(read, '.')))`" of_states(given * update, call)
+    refused("q.u", act("inner = other\nout = q.u"))
+    refused("q.total", act("inner = other\nout = q.total"))
+    refused("q.u", act("if c\ninner = other\nend\nout = q.u"))
+    refused("q.u", act("for i in 1:n\nout += q.u\ninner = other\nend"))
+    refused("q.u", act("inner = c ? other : inner\nout = q.u"))
+    refused("q.u", act("inner = copy(other)\nout = q.u"))
+    refused("q.u", act("inner = other\nt = copy(q)\nout = t.u"))
+    refused("q.u", act("inner = p\nout = q.u", "q, p"), "act!(inner, other)")
+    refused("q.u", act("inner = other\nout = q.u", "; q"), "act!(; q=inner)")
+    refused("q.u", "swap!() = begin\ninner = other\nend\n" * act("swap!()\nout = q.u"))
+    refused("q.u", "reads!(p) = begin\nout = p.u\nend\n" * act("inner = other\nreads!(q)"))
+    refused("p.u", "gives!(p) = begin\ninner = other\nout = p.u\nend\n" * act("gives!(q)"); by="gives!")
+    refused("q.u", act("outer.part = other\nout = q.u"), "act!(outer.part)"; of="outer.part",
+        given="outer = holder(a, b)\nother = weighed(b, a)\n")
+    # The update would need a copy for the one line, and the caller's state for the other.
+    for write in ("q.u = 5.0", "inner.u = 5.0")
+        @test_throws "`act!` gives `inner` another value, and reads its argument `q` after that" of_states(equations *
+            act("$write\ninner = other\nout = q.u"), "act!(inner)")
+    end
+    # A write into the state reaches both names, and what an equation makes of it follows.
+    right(0.5, act("copy!(inner, other)\nout = q.u"))
+    right(10.0, act("inner.u = 5.0\nout = q.total"))
+    right(10.0, act("q.u = 5.0\nout = inner.total"))
+    # Nothing reads the argument after the line, or the caller's name is read.
+    right(1.5, act("out = q.u\ninner = other"))
+    right(5.0, act("q.u = 5.0\nout = q.u\ninner = other"))
+    right(0.5, act("inner = other\nout = inner.u"))
+    right(2.0, act("out += q.u\ninner = other"), "act!(inner)\nact!(inner)")
+    right(1.5, act("inner = other\nout = q"), "act!(inner.u)")
+    right(1.5, act("inner = other\nout = q.s.u"), "act!((; s=inner))")
+    # What the words propose.
+    right(1.5, act("before = q.u\ninner = other\nout = before"))
+    right(1.5, act("inner = other\nout = q.u"), "act!(copy(inner))")
+    right(6.5, act("inner = other\nout = q.total"), "act!(copy(inner))")
+end
+@testset "a computed field of a named tuple that an argument holds" begin
+    sums = "total = sum(w)\ne = (; p=w, a=total, k=x)\n"
+    act(body, head="r") = "act!($head) = begin\n$body\nend"
+    right(update, call="act!(e)"; given=sums) = @test gives_julias_values(call, (:out, :w, :x); updates=given * update)
+    refused(read, changed, update, call="act!(e)"; by="act!", given=sums) = @test_throws "`$by` reads `$read` after a line that " *
+        "changes `$changed`. The call gave `e` for `$(first(split(read, '.')))`" build(given * update, call, (:out, :w, :x))
+    for line in ("w[1] = 9.0", "w = 2 .* w", "w .+= 1.0", "copy!(w, y)", "if c\nw[1] = 9.0\nend", "r.p[1] = 9.0", "copy!(r.p, y)", "stir!()")
+        refused("r.a", "total", "stir!() = begin\nw[1] = 9.0\nend\n" * act("$line\nout = r.a"))
+    end
+    refused("r.k", "x", act("x = 5.0\nout = r.k"))
+    refused("r.p", "w", act("w = 2 .* w\nout = sum(r.p)"))
+    refused("r.a", "total", act("for i in 1:n\nout += r.a\nw[1] = 9.0\nend"))
+    refused("r.a", "total", act("w[1] = 9.0\nif r.a > 9.0\nout = 1.0\nend"))
+    refused("r.a", "total", act("w[1] = 9.0\nt = r\nout = t.a"))
+    refused("r.a", "total", act("q[1] = 9.0\nout = r.a", "r, q"), "act!(e, w)")
+    refused("r.a", "total", "reads!(q) = begin\nout = q.a\nend\n" * act("w[1] = 9.0\nreads!(r)"))
+    refused("q.a", "total", "moves!(q) = begin\nw[1] = 9.0\nout = q.a\nend\n" * act("moves!(r)"); by="moves!")
+    refused("r.a", "twofold", act("w[1] = 9.0\nout = sum(r.a)"); given="twofold = 2 .* w\ne = (; a=twofold, k=x)\n")
+    @test_throws "`act!` reads `r[1].a` after a line that changes `total`" build(sums * act("w[1] = 9.0\nq = r[1]\nout = q.a"),
+        "act!((e, y))", (:out,))
+    # An update that holds a field still only reads the named tuple.
+    @test_throws "`act!` gives the field `k` of `e` another value" build(sums * act("w[1] = 9.0\nr.k = 5.0\nout = r.k"), "act!(e)", (:out,))
+    # Another field, a read before the line, and the array itself, which has one value under both names.
+    right(act("w[1] = 9.0\nout = r.k"))
+    right(act("y[1] = 9.0\nout = r.a"))
+    right(act("out = r.a\nw[1] = 9.0"))
+    right(act("w[1] = 9.0\nout = r.p[1]"))
+    right(act("r.p[1] = 9.0\nout = w[1]"))
+    # What the words propose, and a second name that a line gives.
+    right(act("before = r.a\nw[1] = 9.0\nout = before"))
+    right(act("w[1] = 9.0\nout = r.a"), "act!(copy(e))")
+    right(act("t = r\nw[1] = 9.0\nout = t.a"))
+    right(act("w[1] = 9.0\nout = r.a"), "act!((; a=total, k=x))")
+    # An update that is built computes no field for a value that nothing reads, and holds none.
+    for body in ("w[1] = 9.0\nout = r.k", "out = r.k\nw[1] = 9.0")
+        text = program_text(build(sums * act(body), "act!(e)", (:out, :w)))
+        @test !occursin("compute total", text) && !occursin("arg_r", text)
     end
 end
 

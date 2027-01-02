@@ -114,8 +114,11 @@ function fixed()
 end
 
 # The texts that are known to give another value than plain Julia, each with the outputs that known_wrong.toml says by hand.
-known_wrong() = [(; text=Text("known wrong", x["form"], 1, "", parts(x)...), julia=get(x, "julia", nothing))
-    for x in TOML.parsefile(joinpath(@__DIR__, "known_wrong.toml"))["text"]]
+known_wrong() = listed_texts("text", "known wrong")
+# The texts that were, and have to be right now.
+once_wrong() = listed_texts("once", "once wrong")
+listed_texts(list, place) = [(; text=Text(place, x["form"], 1, "", parts(x)...), julia=get(x, "julia", nothing))
+    for x in get(TOML.parsefile(joinpath(@__DIR__, "known_wrong.toml")), list, [])]
 
 # Whether the text names `name`: as a word of its own that is no field and no part of a longer name, but `2w` names `w`.
 # With `calls` the word may be a call too.

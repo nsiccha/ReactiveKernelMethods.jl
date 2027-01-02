@@ -368,12 +368,23 @@ and a method's name says what the method does:
   under either name before the first draw, also in the line of the draw, as in
   `other.counter + randn(rng)`. A method that reads it under the other name after
   the draw is refused.
-- The build does not see a second name in four places: where a function of Julia
+- In `for q in eachcol(A)` and `for q in eachrow(A)`, `q` shows a column or a row
+  of `A`, as in Julia: `q[1] = 0.0`, `q .= x` and `copy!(q, x)` write into `A`. A
+  method is refused when it is built where a write would be missed: where an
+  update that is given `q` writes into it, where a second name of `q` is written,
+  and where `q` is read after a write into `A`. Go over the numbers there: in
+  `for k in axes(A, 2)`, take the column with `q = A[:, k]` and put it back with
+  `A[:, k] = q`.
+- A loop goes on over the array that it began with, as in Julia, also after the
+  body gives the name of that array another value, as `v = 2 .* v` in
+  `for x in v`. Where an update that the body calls does that, the method is
+  refused. Write `rounds = copy(v)` before the loop and go over `rounds`.
+- The build does not see a second name in three places: where a function of Julia
   gives back the very array that it was given, as `same(y) = y`, or one of the
   named tuple that it was given, as `first_field(z) = z.p`, where a name lasts
-  from one method of a state to the next, in an entry of a bank or of a tuple of
-  named tuples, as `row = rows[i]`, and in the column or row of a loop, as `q` in
-  `for q in eachcol(A)`. Write `copy` there if one of the two is written.
+  from one method of a state to the next, and in an entry of a bank or of a tuple
+  of named tuples, as `row = rows[i]`. Write `copy` there if one of the two is
+  written.
 - A named tuple, a random stream or a state that is handed whole to an update is
   the caller's own. `copy!(r, q)` gives the caller's the whole value,
   `r.counter = 0` writes its field, and a random stream moves with each draw. An
@@ -390,12 +401,15 @@ and a method's name says what the method does:
   stays what the call gave, as in Julia. So does `p` in `act!(p; a=p)`, where
   the call itself made the value and a line assigns `a`. An update that also
   writes into one of the two is refused there.
-- Two arguments still follow a later line where Julia's keep the value of the
-  call, and the build gives no error. One holds a state whose name the update
-  gives another state: after `inner = other` in an update that is called as
-  `act!(inner)`, its argument `q` has the `q.u` of `other`. The other is a named
-  tuple with a field that an equation computes: after a write to what the equation
-  reads, `r.a` is the new value. Read the field in a line before.
+- In Julia an argument keeps the value of the call where a later line gives the
+  caller's name another one. Two arguments cannot do that yet, and a read after
+  such a line is refused when the method is built. One holds a state whose name
+  the update gives another state: `q.u` after `inner = other`, in an update that is
+  called as `act!(inner)`. The other is a named tuple that an equation writes out,
+  as `e = (; a=total, k=x)` with `total = sum(w)`: `r.a` after `w[1] = 9.0`, in an
+  update that is called as `act!(e)`. Read the field in a line before, as in
+  `before = r.a`, or call `act!(copy(e))`. A write into a field of a state is no
+  such line: `q.total` after `inner.u = 5.0` follows the state, as in Julia.
 - `copy!(to, from)`, `copy!!(to, from)` and `copyto!(to, from)` between two
   named tuples of values take the same fields: with other fields the copy is
   refused when the method is built. Where one of the two is a state, the copy

@@ -72,6 +72,27 @@ end
 struct _NameCallFacts
     lines::Vector{Int}
 end
+# The line that begins a round of a loop with a part of the array `of` that the loop goes over (`_RoundLine`), which the text
+# calls `said`. `column` is the variable of a loop over `eachcol` or `eachrow`, the `kind`. `back`: the line writes it back.
+struct _RoundFacts
+    of::Symbol
+    column::Union{Nothing,Symbol}
+    kind::Symbol
+    said::String
+    back::Bool
+    update::Union{Nothing,Symbol}
+    place::String
+end
+Base.@nospecializeinfer function _kernel_round!(s, line::MethodInstruction, @nospecialize(of), kind::Symbol, name::Union{Nothing,Symbol},
+        said::String, back::Bool, place::String)
+    isnothing(s.source.layouts) && return line
+    # An entry of a list of named tuples is a row of a bank.
+    of isa Symbol && of !== :self || return line
+    column = kind === :entries ? nothing : _kernel_ref(s, name::Symbol)::Symbol
+    lines, update = s.source.build.name_lines, _kernel_update(s)
+    push!(lines, _RoundFacts(of, column, kind, said, back, isnothing(update) ? nothing : update.name, place))
+    Sequence(_NameLine(length(lines)), line)
+end
 # `copy(x)` on the right side.
 struct _CopyOf
     value::Any
@@ -255,6 +276,7 @@ function _uses!(u, reads, x::Sequence)
     isnothing(line) && return foreach(i -> _uses!(u, reads, i), x.instructions)
     at, i = line
     facts = u.ctx.build.name_lines[at]
+    facts isa _RoundFacts && return _uses!(u, reads, i)
     if facts isa _NameCallFacts
         isnothing(u.own) && push!(u.calls, (facts.lines, i))
         return _uses!(u, reads, i)
@@ -290,7 +312,7 @@ function _streams_handed!(u::_NameUses, x::Sequence)
     isnothing(line) && return foreach(i -> _streams_handed!(u, i), x.instructions)
     at, i = line
     facts = u.ctx.build.name_lines[at]
-    facts isa _NameCallFacts && return _streams_handed!(u, i)
+    facts isa Union{_NameCallFacts,_RoundFacts} && return _streams_handed!(u, i)
     isempty(facts.values) && return
     pairs = _handed(i)
     sides = _sides(u, facts, pairs)
@@ -577,12 +599,13 @@ struct _Known
     # on either way stands in `missed` under its own name: a write that only the first way has is none that the equation misses.
     either::Set{Symbol}
     own::Set{Symbol}                 # the names whose table in `same` belongs to this way alone (`_own_table!`)
+    anew::Set{Symbol}                # the arrays that a loop goes over and that have another value since it began
 end
-_Known() = _Known(Dict{Symbol,Dict{Symbol,_SameValue}}(), Dict{Symbol,_Missed}(), Set{Symbol}(), Set{Symbol}(), Set{Symbol}())
+_Known() = _Known(Dict{Symbol,Dict{Symbol,_SameValue}}(), Dict{Symbol,_Missed}(), (Set{Symbol}() for _ in 1:4)...)
 # The two share the tables of `same`. A loop and a choice copy all that is known, and write into few of them.
 function Base.copy(at::_Known)
     empty!(at.own)
-    _Known(copy(at.same), copy(at.missed), copy(at.held), copy(at.either), Set{Symbol}())
+    _Known(copy(at.same), copy(at.missed), copy(at.held), copy(at.either), Set{Symbol}(), copy(at.anew))
 end
 # The table of `n` in `at.same`, to write into. Nothing else writes into one.
 function _own_table!(at::_Known, n::Symbol)
@@ -593,7 +616,7 @@ end
 # Either of two ways to come here. Whether that adds to `at` what it did not have.
 function _either!(w, at::_Known, other::_Known)
     size(at) = (sum(length, values(at.same); init=0), sum(d -> sum(x -> x.levels, values(d); init=0), values(at.same); init=0),
-        length(at.missed), length(at.either))
+        length(at.missed), length(at.either), length(at.anew))
     before = size(at)
     either = filter(n -> _has_equation(w, n) && !(n in at.held && n in other.held),
         union(at.held, at.either, other.held, other.either))
@@ -609,6 +632,7 @@ function _either!(w, at::_Known, other::_Known)
     foreach(((n, x),) -> get!(at.missed, n, x), behind)
     intersect!(at.held, other.held)
     union!(at.either, either)
+    union!(at.anew, other.anew)
     before != size(at)
 end
 function _same!(at::_Known, n::Symbol, m::Symbol, x::_SameValue)
@@ -639,7 +663,10 @@ struct _ValueLink
     place::String
     equation::Bool                   # whether it is an equation of the state, and no line of the method
     inside::Bool                     # whether `new` is a field of a named tuple that the text makes (`_each_made`)
+    round::Union{Nothing,Symbol}     # `:eachcol` or `:eachrow` where `new` is the variable of such a loop over `right`
 end
+_ValueLink(new, old, left, right, path, made, callers, told, update, place, equation, inside) =
+    _ValueLink(new, old, left, right, path, made, callers, told, update, place, equation, inside, nothing)
 struct _NameWalk{U}
     uses::U
     readers::Dict{Symbol,Vector{Symbol}}          # a name => those whose equation reads it
@@ -656,6 +683,7 @@ struct _NameWalk{U}
     # The counters of the streams from which the method draws, each with those that are one stream with it there. A walk that
     # notes them refuses nothing (`_names_at_draws`). `nothing` in any other walk.
     draws::Union{Nothing,Set{Tuple{Symbol,Symbol}}}
+    rounds::Set{Symbol}                           # the arrays that a loop goes over (`_RoundFacts`)
 end
 function _NameWalk(u::_NameUses, arrays::Bool, draws=nothing)
     ctx = u.ctx
@@ -675,7 +703,7 @@ function _NameWalk(u::_NameUses, arrays::Bool, draws=nothing)
     deepest = 2 * maximum(n -> _depth(whole, n), keys(whole); init=0) + 4
     _NameWalk(u, readers, whole, fields, Dict{Symbol,Symbol}(), _ValueLink[],
         Dict{Tuple{Symbol,Union{Nothing,Symbol}},String}(), arrays, deepest, Dict{Symbol,Int}(), Dict{Symbol,Vector{Pair{Symbol,Int}}}(),
-        IdDict{Any,Vector{Tuple{Symbol,Symbol,Int}}}(), draws)
+        IdDict{Any,Vector{Tuple{Symbol,Symbol,Int}}}(), draws, Set{Symbol}(x.of for x in ctx.build.name_lines if x isa _RoundFacts))
 end
 Base.@nospecializeinfer function _pack_fields!(fields, whole, name::Symbol, @nospecialize(record::NamedTuple))
     places = get!(Dict{Symbol,Symbol}, fields, name)
@@ -815,6 +843,7 @@ end
 # `d` stands for another value from here on, or is a field that takes one. That is seen under each name that has a named tuple
 # around the new value in common with `d`.
 function _new_value!(w::_NameWalk, at::_Known, d::Symbol, also=())
+    foreach(n -> _is_part_of(w, n, d) && push!(at.anew, n), w.rounds)
     for (m, x) in _same_with(w, at, d)
         x.levels > get(w.above, d, 0) || (_part!(at, d, m); continue)
         m in also || _misses!(w, at, m, d, x.link, false)
@@ -920,6 +949,7 @@ function _names_after!(w::_NameWalk, at::_Known, x::Sequence)
         end
         return at
     end
+    facts isa _RoundFacts && return _in_round!(w, at, facts, i)
     outer = copy(w.above)
     empty!(w.above)
     _in_line!(w, at, facts, i)
@@ -961,6 +991,52 @@ function _in_line!(w::_NameWalk, at::_Known, facts::_NameLineFacts, i::MethodIns
     union!(given, others, facts.own, kept)
     foreach(d -> _renews!(w, at, d, given), facts.bound)
     foreach(d -> _renews!(w, at, d, given), keys(facts.renewed))
+end
+# The line that begins a round, or the one that writes a column back. In Julia the column shows the array.
+function _in_round!(w::_NameWalk, at::_Known, facts::_RoundFacts, i::MethodInstruction)
+    (; of, column) = facts
+    of in at.anew && isnothing(w.draws) && _refuse_round(w, facts)
+    isnothing(column) && return _names_after!(w, at, i)
+    if facts.back
+        # The array has missed the line before this one, and no other, since that reads `column` or writes into it alone.
+        _names_after!(w, at, i)
+        delete!(at.missed, column)
+        x = get(at.missed, of, nothing)
+        !isnothing(x) && x.written === column && filter!(p -> last(p) !== x, at.missed)
+        return at
+    end
+    others = _same_with(w, at, of)
+    _names_after!(w, at, i)
+    x = _SameValue(0, _link!(w, _ValueLink(column, of, "", facts.said, "", true, false, nothing, facts.update, facts.place, false, false,
+        facts.kind)))
+    _same!(at, column, of, x)
+    foreach(((m, _),) -> _same!(at, column, m, x), others)
+    at
+end
+# The arrays that the loop with the lines `x` goes over, without those of the loops inside.
+_round_arrays!(found, w::_NameWalk, ::MethodInstruction) = found
+_round_arrays!(found, w::_NameWalk, x::Choose) = _round_arrays!(_round_arrays!(found, w, x.yes), w, x.no)
+function _round_arrays!(found, w::_NameWalk, x::Sequence)
+    line = _marked_line(x)
+    isnothing(line) && return (foreach(i -> _round_arrays!(found, w, i), x.instructions); found)
+    facts = w.uses.ctx.build.name_lines[first(line)]
+    facts isa _RoundFacts ? push!(found, facts.of) : _round_arrays!(found, w, last(line))
+end
+# A loop begins. What its arrays got before is the value that it goes over. Gives those that got another value since a loop
+# around this one began.
+function _begins_loop!(w::_NameWalk, at::_Known, bodies...)
+    isempty(w.rounds) && return at.anew
+    own = foldl((found, x) -> isnothing(x) ? found : _round_arrays!(found, w, x), bodies; init=Set{Symbol}())
+    before = intersect(at.anew, own)
+    setdiff!(at.anew, own)
+    before
+end
+function _refuse_round(w::_NameWalk, x::_RoundFacts)
+    name = _is_dotted_name(Meta.parse(x.said; raise=false)) ? "`$(x.said)`" : "the array of `$(x.said)`"
+    header = x.kind === :entries ? "rounds" : "$(x.kind)(rounds)"
+    throw(ArgumentError("$(isnothing(x.update) ? "a method" : "`$(x.update)`") goes over $name in a loop, and $name gets another value in " *
+        "that loop. In Julia the loop goes on over the array from before. Here the next round would read the new one. Give the " *
+        "array from before a name of its own in a line before the loop, `rounds = copy($(x.said))`, and go over `$header`" * _said_at(x.place)))
 end
 # `d` gets a copy of what it held. A write that it had missed is missing in the copy too.
 function _own_now!(w::_NameWalk, at::_Known, d::Symbol)
@@ -1232,18 +1308,24 @@ end
 # A loop runs any number of rounds, also none. Each pass adds to what can be, so this comes to an end.
 function _names_after!(w::_NameWalk, at::_Known, x::Repeat)
     _asks!(w, at, (x.count,))
+    outer = _begins_loop!(w, at, x.body)
     while true
         round = copy(at)
         isnothing(x.index) || _new_value!(w, round, x.index)
-        _either!(w, at, _names_after!(w, round, x.body)) || return at
+        _either!(w, at, _names_after!(w, round, x.body)) || break
     end
+    union!(at.anew, outer)
+    at
 end
 function _names_after!(w::_NameWalk, at::_Known, x::While)
     test!(at) = (isnothing(x.test) || _names_after!(w, at, x.test); _asks!(w, at, (x.condition,)); at)
+    outer = _begins_loop!(w, at, x.test, x.body)
     test!(at)
     while true
-        _either!(w, at, test!(_names_after!(w, copy(at), x.body))) || return at
+        _either!(w, at, test!(_names_after!(w, copy(at), x.body))) || break
     end
+    union!(at.anew, outer)
+    at
 end
 # The arrays of which `line` gives `y` a view, as `y'`, `transpose(y)` and `vec(y)` do, or one that it chooses, as `c ? v : w`.
 # For a named tuple those that it chooses. What a function of the author's gives back the build does not know, and the
@@ -1506,6 +1588,11 @@ function _missed_said(w::_NameWalk, x::_Missed, read::Symbol, back::Bool, what::
     by, sides = isnothing(l.update) ? "a line" : "`$(l.update)`", (l.new, l.old, old)
     of_tuple = _in_tuple(path)
     isempty(path) || (what = of_tuple ? "tuple" : "named tuple")
+    # The loop goes over a name of its own where the body gives the array's name another value (`_held_range!`).
+    held(n) = n in w.rounds && startswith(text(n), "the value of `")
+    held(l.new) && return _is_expression(a) ? _shown_round_said(l, text(x.written), a) : _held_round_said(l, a)
+    isnothing(l.round) || return held(l.old) && _is_dotted_name(Meta.parse(l.right; raise=false)) ? _held_round_said(l, l.right) :
+        _missed_round_said(l, text, x, back)
     # A name that the line itself does not have.
     beside(n) = n in sides || l.made ? "" : isempty(path) && !any(side -> _is_part_of(w, n, side), sides) ?
         ", which is that $what too," : ", which stands for a part of it,"
@@ -1551,6 +1638,30 @@ function _missed_said(w::_NameWalk, x::_Missed, read::Symbol, back::Bool, what::
     "$by gives the $what $(quoted(a)) a second name, $(quoted(b)), $uses. In Julia both names are one $what. Here each has a " *
         "copy, and a write under one name does not reach the other. $way" * _said_at(l.place)
 end
+# The same for the variable of a loop over `eachcol` or `eachrow`.
+function _missed_round_said(l::_ValueLink, text, x::_Missed, back::Bool)
+    el, over, columns = text(l.new), l.right, l.round === :eachcol
+    part, axis, slice = columns ? ("column", 2, "$over[:, k]") : ("row", 1, "$over[k, :]")
+    uses = "writes into `$(text(x.written))`, and " * (back ? "the caller gets `$(text(x.name))` back" : "reads `$(text(x.name))` after that")
+    way = if !_is_dotted_name(Meta.parse(over; raise=false))
+        "Write into the array itself by its name, a whole row or column at a time"
+    elseif x.name === l.new
+        "Go over the numbers of the $(part)s, `for k in axes($over, $axis)`, and take the $part after the write, `$el = $slice`"
+    else
+        "Go over the numbers of the $(part)s, `for k in axes($over, $axis)`, take the $part, `$el = $slice`, and put it back after the " *
+            "write, `$slice = $el`"
+    end
+    "$(isnothing(l.update) ? "a method" : "`$(l.update)`") goes over the $(part)s of `$over` as `$el`, $uses. In Julia `$el` shows the $part and " *
+        "is no copy of it. Here it has values of its own, and a write under one name does not reach the other. $way" * _said_at(l.place)
+end
+_shown_round_said(l::_ValueLink, written::String, over::String) = "$(isnothing(l.update) ? "a method" : "`$(l.update)`") goes over `$over` " *
+    "in a loop that writes into `$written`. In Julia `$over` shows the array and is no copy of it, so later rounds see the write. Here the loop " *
+    "goes over a copy, which the write does not reach. Go over the array itself, or over `copy($over)` for the values from before " *
+    "the loop" * _said_at(l.place)
+_held_round_said(l::_ValueLink, over::String) = "$(isnothing(l.update) ? "a method" : "`$(l.update)`") goes over `$over` in a loop that writes " *
+    "into that array and gives `$over` another value as well. In Julia the loop goes on over the array from before, and sees the write. " *
+    "Here it goes on over a copy, which the write does not reach. Give the new value a name of its own in the loop, and `$over` that value after the loop" *
+    _said_at(l.place)
 # Whether the text is a tuple or a list, `(2.0, w)` or `[w, v]`. A `copy` of it holds the same arrays.
 _has_parts(text::String) = _has_parts(Meta.parse(text; raise=false))
 _has_parts(@nospecialize(x)) = Meta.isexpr(x, (:tuple, :vect)) || Meta.isexpr(x, :if, 3) && any(_has_parts, x.args[2:3])
@@ -1874,6 +1985,90 @@ function _refuse_without_equations(u, x::_WithoutEquations, f::Symbol, g::Symbol
         "`$e = copy($(x.of))` or `$e = c ? x : y`") * ". If it is a named tuple, give `$e.$g` its value too"))
 end
 
+# ---- An argument that follows a later line -------------------------------
+
+# An argument of an update that stands for a state, or for a named tuple with a field that an equation computes. The update holds
+# the fields that a line can change under it (`_held_followed!`). While none has changed, the held one and the caller's are one
+# value. After the line Julia has the value of the call under the argument's name. Versions before this rule read the new one and
+# said nothing, so a read of the held one is refused, and a later version can give Julia's value.
+struct _Followed
+    name::String                 # the argument as the text has it, `r`, or an entry of it, `r[1]`
+    update::Symbol
+    caller::String               # what the call gave for it
+    state::Bool
+    held::Dict{Symbol,Symbol}    # the quantity that the update holds => the caller's
+    paths::Dict{Symbol,String}   # the same => the field in the text, `r.a`
+end
+# The held quantities whose caller's quantity has changed since the call.
+const _ChangedSince = Set{Symbol}
+function _arguments_that_follow(u::_NameUses, bodies)
+    for x in u.ctx.build.followed
+        known = Dict{Symbol,Vector{Symbol}}(copied => [copied] for copied in keys(x.held))
+        of(n) = get(known, n) do
+            known[n] = Symbol[]
+            known[n] = reduce(union, (of(d) for d in _dependencies(u.ctx, n)); init=Symbol[])
+        end
+        foreach(q -> of(q.name), u.ctx.quantities)
+        foreach(body -> _given_after(u, x, known, _ChangedSince(), body), bodies)
+    end
+end
+_either_given(a::_ChangedSince, b::_ChangedSince) = union(a, b)
+function _given_by_line(u, x::_Followed, behind, at::_ChangedSince, i)
+    reads = Symbol[]
+    _joining(u.ctx, n -> (push!(reads, n); n), _beside_filled(u.ctx, i))
+    _read_of_given(u, x, behind, at, reads)
+    written = Set{Symbol}()
+    _each_write(n -> push!(written, n), i)
+    _each_copy((n, _) -> push!(written, n), i)
+    after = copy(at)
+    for (copied, n) in x.held
+        copied in written && delete!(after, copied)     # the call begins
+        _kernel_affected(u.ctx, n, written, u.whole) && push!(after, copied)
+    end
+    after
+end
+function _read_of_given(u, x::_Followed, behind, at::_ChangedSince, reads)
+    isempty(at) && return
+    for n in reads, copied in get(behind, n, ())
+        copied in at && _refuse_followed(u, x, copied)
+    end
+end
+# The bodies with the caller's quantities in place of the held ones, and without the lines that hold them: where the rule refuses
+# nothing, each read finds the same value in both. So a method computes no field for a copy that nothing reads. One that an
+# expression takes as a part of a whole named tuple stays.
+function _without_held(ctx, bodies::Vector{MethodInstruction})
+    held = Dict{Symbol,Symbol}()
+    foreach(x -> merge!(held, (x::_Followed).held), ctx.build.followed)
+    isempty(held) && return bodies
+    foreach(q -> foreach(n -> delete!(held, n), q.dependencies), ctx.quantities)
+    bodies = MethodInstruction[_unheld(ctx, held, body) for body in bodies]
+    filter!(q -> !haskey(held, q.name), ctx.quantities)
+    empty!(ctx.index)
+    foreach(((i, q),) -> ctx.index[q.name] = i, enumerate(ctx.quantities))
+    bodies
+end
+_of_caller(held, n::Symbol) = haskey(held, n) ? _of_caller(held, held[n]) : n
+_unheld(ctx, held, x::MethodInstruction) = _joining(ctx, n -> _of_caller(held, n), x)
+_unheld(ctx, held, x::Materialize) = Materialize(_of_caller(held, x.quantity))
+_unheld(ctx, held, x::Assign) = haskey(held, x.destination) ? Sequence() : Assign(x.destination, _of_caller(held, x.source))
+function _unheld(ctx, held, x::Union{CopyFields,Publish})
+    kept = [i for i in eachindex(x.destinations) if !haskey(held, x.destinations[i])]
+    isempty(kept) ? Sequence() :
+        _joining(ctx, n -> _of_caller(held, n), typeof(x)(Tuple(x.destinations[i] for i in kept), Tuple(x.sources[i] for i in kept)))
+end
+_unheld(ctx, held, x::Sequence) = Sequence(MethodInstruction[_unheld(ctx, held, i) for i in x.instructions])
+_unheld(ctx, held, x::Choose) = Choose(_of_caller(held, x.condition), _unheld(ctx, held, x.yes), _unheld(ctx, held, x.no))
+_unheld(ctx, held, x::Repeat) = Repeat(_of_caller(held, x.count), _unheld(ctx, held, x.body), x.index)
+_unheld(ctx, held, x::While) = While(_of_caller(held, x.condition), _unheld(ctx, held, x.body),
+    isnothing(x.test) ? nothing : _unheld(ctx, held, x.test))
+function _refuse_followed(u, x::_Followed, copied::Symbol)
+    name, path = x.name, x.paths[copied]
+    line = x.state ? "a line that gives `$(x.caller)` another state" : "a line that changes `$(_said_bare(u.ctx, x.held[copied]))`"
+    throw(ArgumentError("`$(x.update)` reads `$path` after $line. The call gave `$(x.caller)` for `$name`, and in Julia `$name` is " *
+        "still the $(x.state ? "state" : "named tuple") from the call, with the `$path` from before. Here it would be the new value. " *
+        "Read it in a line before that one, as in `before = $path`, or give the update a copy, `copy($(x.caller))`, in the call"))
+end
+
 # ---- The table -----------------------------------------------------------
 
 const _NAMES = (;
@@ -1915,9 +2110,9 @@ const _NAMES = (;
         stream=:elsewhere,
         named_tuple=:elsewhere,
         factor=:built,
-        # A second name from a line is a copy. An argument that stands for a state is not: after `inner = other` in an update
-        # that was told `inner` as `q`, a read of `q.u` gives that of `other`, where Julia has the state from before.
-        state=:built,
+        # A second name from a line is a copy. An argument that stands for a state is not, nor one that stands for a named tuple
+        # with a field that an equation computes: a read after the line is refused.
+        state=_arguments_that_follow,
         function_name=:built,
         unknown=:built,
     ),
@@ -1976,5 +2171,5 @@ function _ask_names!(ctx, bodies, outputs)
     for column in _NAMES, rule in unique(column)
         rule isa Symbol || rule(uses, bodies)
     end
-    MethodInstruction[_without_names(body) for body in bodies]
+    _without_held(ctx, MethodInstruction[_without_names(body) for body in bodies])
 end

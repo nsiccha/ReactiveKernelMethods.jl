@@ -161,6 +161,19 @@ end
 struct _Authored
     said::Expr
 end
+# This stands in front of the line that begins a round of a loop with a part of what the loop goes over, as `el = M[:, k]`
+# for `el in eachcol(M)` and `x = v[k]` for `x in v`. No expression either. The line gives `name` a part of `of`, which the
+# text calls `said`. `kind` is `:eachcol`, `:eachrow`, or `:entries` for any other loop. With `back` the line is none of the
+# author's: `M[:, k] = el` after a line that writes into `el` (`_write_back`).
+struct _RoundLine
+    kind::Symbol
+    name::Any
+    of::Any
+    said::Any
+    back::Bool
+end
+# What stands between the statements of a lowered body and is none.
+const _BESIDE_LINES = Union{LineNumberNode,_Authored,_RoundLine}
 
 # `x` as the author wrote it: without the names and the draws of this pass.
 function _as_written(s, x)
@@ -4622,6 +4635,102 @@ function _zip_rebindings!(s, statements, parts)
     end
 end
 
+# In Julia a loop goes on over the array that it began with, also after the body gives the name of that array another value.
+# Each round here reads the array by its name, so the loop goes over a name of its own then. The range `range`, with that name.
+function _held_range!(s, out, range, statements)
+    x = _strip_block(range)
+    if Meta.isexpr(x, :call, 2) && first(x.args) in (:eachcol, :eachrow, :enumerate)
+        return Expr(:call, first(x.args), _held_range!(s, out, x.args[2], statements))
+    end
+    _is_dotted_name(x) || return range
+    given = foldl(_assigned_parts!, statements; init=Any[])
+    around(y) = y in given || y isa Expr && around(first(y.args))
+    around(x) ? _save!(s, out, x, :collection) : range
+end
+# The lines `begins` of a round, with a mark in front of the one that reads a part of the collection.
+function _mark_rounds(s, begins)
+    marked = Any[]
+    for b in begins
+        rhs = last(b.args)
+        if Meta.isexpr(rhs, :ref) && _is_dotted_name(first(rhs.args))
+            at = findfirst(==(:(:)), rhs.args[2:end])
+            kind = isnothing(at) ? :entries : at == 1 ? :eachcol : :eachrow
+            push!(marked, _RoundLine(kind, first(b.args), first(rhs.args), _as_written(s, first(rhs.args)), false))
+        end
+        push!(marked, b)
+    end
+    marked
+end
+
+# In Julia the variable `el` of `for el in eachcol(M)` is a view: a write into it is one into `M`. Here it is a copy, which most
+# loops only read. So each line that writes into `el` is followed by `M[:, k] = el`. That holds as long as `el` is the column:
+# no line gives `el`, `M` or the number `k` of the round another value before it, also not in an earlier round of a loop inside.
+# Any other write, as one by an update that is given `el`, has no such line. The build knows from the mark of the round that the
+# two are one array, and refuses what would miss a write (kernel_names.jl).
+mutable struct _Column
+    begins::Union{Nothing,_RoundLine}   # the mark of the round, or nothing for a loop over something else
+    slice::Any                          # `M[:, k]`
+    holds::Bool                         # whether `el` is the column at this line
+end
+function _Column(begins::Vector{Any})
+    at = findfirst(b -> b isa _RoundLine && b.kind !== :entries && b.name isa Symbol, begins)
+    isnothing(at) ? _Column(nothing, nothing, false) : _Column(begins[at], last(begins[at+1].args), false)
+end
+_part_names(c::_Column) = (c.begins.name, c.slice.args...)
+function _ends_column(c::_Column, x)
+    given = _assigned_parts!(Any[], x)
+    _kernel_locals!(given, x; fills=false)       # with the names that take the results of a call
+    around(y) = y in given || Meta.isexpr(y, :.) && around(first(y.args))
+    any(around, _part_names(c))
+end
+function _write_back(x, c::_Column)
+    x isa Expr && !isnothing(c.begins) || return x
+    if x.head === :block
+        out, header = Any[], false
+        for a in x.args
+            if a === c.begins
+                header = true
+                push!(out, a)
+                continue
+            elseif !(a isa Expr)
+                push!(out, a)
+                continue
+            elseif header
+                header, c.holds = false, true
+                push!(out, a)
+                continue
+            end
+            held = c.holds
+            inside = a.head in _HOLDS_LINES
+            push!(out, inside ? _write_back(a, c) : a)
+            inside && continue
+            c.holds = held && !_ends_column(c, a)
+            if c.holds && !isempty(_kr_written_arguments!(Symbol[], a, (c.begins.name,)))
+                push!(out, _RoundLine(c.begins.kind, c.begins.name, c.begins.of, c.begins.said, true),
+                    Expr(:(=), copy(c.slice), c.begins.name))
+            end
+        end
+        return Expr(:block, out...)
+    elseif x.head in (:if, :elseif)
+        before, after = c.holds, c.holds
+        arms = map(x.args[2:end]) do arm
+            c.holds = before
+            arm = _write_back(Meta.isexpr(arm, :block) ? arm : _block((arm,)), c)
+            after &= c.holds
+            arm
+        end
+        c.holds = after
+        return Expr(x.head, x.args[1], arms...)
+    elseif x.head in _HOLDS_LINES
+        # What the last round of a loop inside does stands before its first line.
+        x.head in (:for, :while, :kr_while) && c.holds && _ends_column(c, x) && (c.holds = false)
+        return Expr(x.head, Any[_write_back(a, c) for a in x.args]...)
+    end
+    x
+end
+# The forms of a lowered body that have lines inside.
+const _HOLDS_LINES = (:block, :if, :elseif, :for, :while, :kr_while, :kr_unheld)
+
 function _lower_loop!(s, out, x, outer)
     head, body = x.args
     if x.head === :for && Meta.isexpr(head, :block)
@@ -4645,6 +4754,7 @@ function _lower_loop!(s, out, x, outer)
         _block(out)
     end
     s.said[] = _said_alone(_strip_block(x.head === :for ? last(head.args) : head))
+    column = _Column(nothing, nothing, false)
     if x.head === :for
         target, range = head.args
         if Meta.isexpr(range, :call) && first(range.args) === :zip
@@ -4660,12 +4770,14 @@ function _lower_loop!(s, out, x, outer)
         # A loop that the text can leave counts by itself, in a name of its own: the author's may be assigned in a round.
         own = leaves ? nothing : _round_name(target, range)
         k = isnothing(own) ? _fresh!(s, :index) : own
-        n, begins = _iteration!(s, out, target, range, k)
+        n, begins = _iteration!(s, out, target, _held_range!(s, out, range, statements), k)
         # A part that the text calls `_` is not read, as in `for (_, x) in enumerate(v)`.
         filter!(b -> b.args[1] !== :_ && b.args[1] !== b.args[2], begins)
+        begins = _mark_rounds(s, begins)
+        column = _Column(begins)
         if !leaves
             n = _is_dotted_name(n) ? n : _save!(s, out, n, :count; text=_NO_TEXT)
-            push!(out, Expr(:for, Expr(:(=), target === :_ ? :_ : k, Expr(:call, :(:), 1, n)), body_block(begins)))
+            push!(out, Expr(:for, Expr(:(=), target === :_ ? :_ : k, Expr(:call, :(:), 1, n)), _write_back(body_block(begins), column)))
             return _FALLS
         end
         n = _save!(s, out, n, :count; text=_NO_TEXT)
@@ -4696,7 +4808,7 @@ function _lower_loop!(s, out, x, outer)
         push!(out, Expr(:(=), loop.more, condition))
         round = Any[first(begins), Expr(:(=), loop.more, condition), Expr(:(=), loop.skip, false)]
         _lower_statements!(s, round, vcat(begins[2:end], statements), loop)
-        push!(out, Expr(:while, loop.more, _block(round)))
+        push!(out, Expr(:while, loop.more, _write_back(_block(round), column)))
         return _after_loop!(s, out, outer, returns)
     end
     # Otherwise everything up to the last statement that can leave the loop is
@@ -4707,13 +4819,13 @@ function _lower_loop!(s, out, x, outer)
     head_body = Any[Expr(:(=), loop.skip, false)]
     # `continue` keeps `more` and must still skip the rest of the body.
     exits = _lower_statements!(s, head_body, vcat(begins, statements[1:split]), loop)
-    push!(test, Expr(:if, loop.more, _block(head_body)))
+    push!(test, Expr(:if, loop.more, _write_back(_block(head_body), column)))
     tail = Any[]
     _lower_statements!(s, tail, statements[split+1:end], nothing)
     if _continues(statements[1:split])
         tail = Any[Expr(:if, Expr(:call, :!, loop.skip), _block(tail))]
     end
-    push!(out, Expr(:kr_while, _block(test), loop.more, _block(tail)))
+    push!(out, Expr(:kr_while, _block(test), loop.more, _write_back(_block(tail), column)))
     _after_loop!(s, out, outer, returns)
 end
 # Hand a `return` on to the loop around this one.

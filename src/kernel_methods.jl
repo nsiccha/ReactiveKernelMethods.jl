@@ -440,6 +440,7 @@ mutable struct _BuildFacts
     given_twice::Vector{Any}         # the copies of a state that was given one quantity for two inputs (`_GivenTwice`)
     states_of::Vector{Any}           # the phase points, the copies of states, and the states that an expression takes whole (`_StateRecord`)
     given_states::Vector{Any}        # what held a named tuple or a state of another kind and is given a state (`_note_given_state!`)
+    followed::Vector{Any}            # the arguments that stand for what follows a later line (`_Followed`)
     stored_outside::Tuple            # a branch of the method can defer the replacement of one of these arrays
     # A quantity, the range in which a held state needs it, and what that state calls it (`_entry_conditions`).
     ranges::Vector{Tuple{Symbol,UnitRange{Int},Symbol}}
@@ -463,7 +464,7 @@ _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], :st
     Pair{Symbol,Symbol}[], Dict{Symbol,Int}(),
     Any[], (), nothing, Dict{Symbol,Any}(), Set{Any}(), Dict{Any,Any}(), Dict{Symbol,String}(), Dict{Symbol,Union{Symbol,String}}(),
     Set{Symbol}(), Set{Symbol}(), Any[], Dict{Symbol,Pair{Symbol,Symbol}}(), Any[], Pair{String,Symbol}[], Any[], Any[], Any[], Any[], nothing,
-    IdDict{Any,Vector{Any}}(), Set{Symbol}(), Any[], Any[], Any[], (), Tuple{Symbol,UnitRange{Int},Symbol}[], Pair{Symbol,Any}[],
+    IdDict{Any,Vector{Any}}(), Set{Symbol}(), Any[], Any[], Any[], Any[], (), Tuple{Symbol,UnitRange{Int},Symbol}[], Pair{Symbol,Any}[],
     IdDict{Dict{Symbol,Any},Dict{Symbol,_BoundName}}(), IdDict{Dict{Symbol,Any},Dict{Symbol,_GivenBy}}(), _KnownChange[], Int[],
     Dict{Symbol,Any}(), Dict{Symbol,Tuple{Symbol,Symbol}}(), 0, "", Dict{Symbol,_TextName}(), Dict{Symbol,Symbol}(), Set{Symbol}(), Set{Symbol}())
 
@@ -1101,6 +1102,16 @@ Base.push!(writes::_GivenAnew, ::Symbol) = writes
 _kernel_assign!(writes::_GivenAnew, x::_Part) = (x.of === _TOLD && (writes.any = true); writes)
 Base.@nospecializeinfer _kernel_name!(writes::_GivenAnew, s, ::Symbol, @nospecialize(x), anew::Bool) =
     anew ? _kernel_assign!(writes, x) : writes
+# Whether a routine gives a name of the state `given` another state, as `inner = other` does. A write to a field and a copy onto
+# it change the state that the name has.
+mutable struct _GivenState
+    given::NamedTuple
+    any::Bool
+end
+Base.push!(writes::_GivenState, ::Symbol) = writes
+Base.@nospecializeinfer _kernel_assign!(writes::_GivenState, @nospecialize(x)) = (x === writes.given && (writes.any = true); writes)
+_kernel_assign!(writes::_GivenState, ::_Part) = writes
+Base.@nospecializeinfer _kernel_renew!(writes::_GivenState, @nospecialize(x)) = _kernel_assign!(writes, x)
 # What a routine can write, by the way it does: `anew` are the quantities of a name that a line gives another value, as in
 # `d = (; low=1.0, high=2.0)`, and `into` those that it writes by any other line, as in `d.low = 1.0` (`_hold_renewed!`).
 # Where a field is given another value, as in `k.a = (; b=1.0)`, that depends on what is asked for, `given`: the line gives
@@ -1852,8 +1863,11 @@ Base.@nospecializeinfer function _hold_renewed!(prelude, s, @nospecialize(f), fo
 end
 # Whether a line that writes at `path`, a name or a field, can give `given` or an entry of it another value.
 Base.@nospecializeinfer function _renews_part(s, formals::Dict{Symbol,Any}, path::Tuple, @nospecialize(given))
-    # An entry that an equation gives follows what it is computed from, which is asked with the writes of the update.
-    given isa Tuple && any(x -> x isa Symbol && _declared(s.source, x) && !_is_root(s.source, x), given) && return true
+    # What an equation gives follows what it is computed from, which is asked with the writes of the update: an entry, or a field of
+    # a named tuple that an equation writes out. A state keeps its equations under the argument's name.
+    follows(x::Symbol) = _declared(s.source, x) && !_is_root(s.source, x)
+    follows(@nospecialize(x)) = !isnothing(_only_read(s.source, x)) && any(follows, _record_slots(x))
+    (given isa Tuple ? any(follows, given) : follows(given)) && return true
     x = haskey(formals, first(path)) ? formals[first(path)] : _kernel_named(s, first(path))
     for field in Base.tail(path)
         # `s.z = ...` in an update that is told the state itself, and a field of a named tuple that is held as one value.
@@ -1865,8 +1879,9 @@ end
 # The arguments in `told` stand for the values at the call. Find which writes
 # still reach the caller's names when those arguments hold their own copies.
 Base.@nospecializeinfer function _writes_with_held(s, @nospecialize(f), formals::Dict{Symbol,Any},
-        handed::Union{Nothing,Dict{Symbol,Any}}, @nospecialize(given), slots::Vector{Symbol}, told)
-    all, writes = copy(formals), _WrittenHow(Set{Symbol}(), Set{Symbol}(), given)
+        handed::Union{Nothing,Dict{Symbol,Any}}, @nospecialize(given), slots::Vector{Symbol}, told,
+        writes::Union{_WrittenHow,_GivenState}=_WrittenHow(Set{Symbol}(), Set{Symbol}(), given))
+    all = copy(formals)
     for n in told
         all[n] = _map_record(x -> x in slots ? _Part(_TOLD, something(_whole_type(s.source, x; spare=true), Any)) : x, formals[n])
     end
@@ -1877,8 +1892,10 @@ end
 # `said`. It is `given` itself or a copy of it, which has the name `saved`.
 Base.@nospecializeinfer function _held_renewed!(prelude, s, @nospecialize(f), formals::Dict{Symbol,Any},
         handed::Union{Nothing,Dict{Symbol,Any}}, name::Symbol, @nospecialize(given), saved::Symbol, said::String)
+    given isa NamedTuple && (!isnothing(_kernel_held(s, given)) || _holds_state(s, given)) &&
+        return _held_followed!(prelude, s, f, formals, handed, name, given, saved, said)
     given isa Symbol && given !== :self && !isdefined(s.constants, given) && !_kernel_is_function(s, given) ||
-        given isa NamedTuple && isnothing(_kernel_held(s, given)) && !_holds_state(s, given) || return given
+        given isa NamedTuple || return given
     slots = _record_slots(given)
     isempty(slots) && return given
     writes = _writes_with_held(s, f, formals, handed, given, slots, (name,))
@@ -1907,6 +1924,68 @@ Base.@nospecializeinfer function _held_renewed!(prelude, s, @nospecialize(f), fo
     push!(prelude, _kernel_copy_record(s, held, given))
     held
 end
+# The argument `name` was told `given`: a state or a phase point, or a named tuple that an equation writes out (`_only_read`). In
+# Julia the argument is that value until the call ends. Here its fields are the caller's quantities, and two lines change them
+# under it:
+#
+# - one that gives the caller's name another state, as `inner = other`, and
+# - one that changes what a field of the named tuple is or is computed from, as `w[1] = 9.0` for `a` of `(; a=total, k=x)` with
+#   `total = sum(w)`.
+#
+# So the update holds each field that such a line can change, and a read of one after that line is refused (`_Followed`). Before it
+# the two are one value. What follows the state itself stays as it is, as in Julia: `q.total` after `inner.u = 5.0`, and
+# `z.velocity` after `z.momentum = p`. A write into an array of the named tuple reaches it under both names, as `r.p[1] = 9.0` with
+# `p=w` does, and changes `total` in the same way.
+Base.@nospecializeinfer function _held_followed!(prelude, s, @nospecialize(f), formals::Dict{Symbol,Any},
+        handed::Union{Nothing,Dict{Symbol,Any}}, name::Symbol, given::NamedTuple, saved::Symbol, said::String)
+    ctx = s.source
+    slots = Symbol[n for n in _record_slots(given) if _declared(ctx, n)]
+    isempty(slots) && return given
+    values = !isnothing(_only_read(ctx, given))
+    values || _writes_with_held(s, f, formals, handed, given, slots, (name,), _GivenState(given, false)).any || return given
+    writes = _writes_with_held(s, f, formals, handed, given, slots, (name,))
+    by, whole = union(writes.anew, writes.into), _wholes(ctx)
+    values && _TOLD in by && union!(by, filter(n -> _is_root(ctx, n), slots))
+    changed = filter(n -> n in writes.anew || !_is_root(ctx, n) && _kernel_affected(ctx, n, by, whole), slots)
+    isempty(changed) && return given
+    # A write under one of the two names would miss the other.
+    own = filter(n -> _is_root(ctx, n), changed)
+    isempty(own) || isdisjoint(writes.into, (own..., _TOLD, _DRAWN_FROM, _COPIED_ONTO)) && _TOLD ∉ writes.anew ||
+        throw(ArgumentError(_renewed_said(s, f, said, given, writes, !values)))
+    held, paths, known = Dict{Symbol,Symbol}(), Dict{Symbol,String}(), ctx.build.frame.values
+    for (i, n) in enumerate(changed)
+        copied = _free_slot(ctx, Symbol(saved, :_, i))
+        paths[copied] = _path_of(given, n, said)
+        ctx.build.said[copied] = "`$(paths[copied])` of the argument `$name` of `$(f.name)`"
+        _same_type!(ctx, copied, n)
+        haskey(known, n) && (known[copied] = known[n])
+        push!(prelude, _source_copy(ctx, copied, n))
+        held[n] = copied
+    end
+    push!(ctx.build.followed, _Followed(said, f.name, _said_told(s, given), !values,
+        Dict{Symbol,Symbol}(c => n for (n, c) in held), paths))
+    _with_held(ctx, given, held)
+end
+# The record `x` with the quantities of `held` in place of the caller's. A named tuple that an equation makes stays one that an
+# update reads alone (`_check_only_read`).
+Base.@nospecializeinfer function _with_held(ctx, @nospecialize(x), held::Dict{Symbol,Symbol})
+    x isa Symbol && return get(held, x, x)
+    x isa Union{_Built,_KernelWhole} && return x
+    values = Tuple(Any[_with_held(ctx, getfield(x, i), held) for i in 1:nfields(x)])
+    x isa NamedTuple || return values
+    made, named = NamedTuple{fieldnames(typeof(x))}(values), _only_read(ctx, x)
+    isnothing(named) ? made : _note_only_read!(ctx, named[1], made, named[3])
+end
+# The caller's name for `given`. A state that stands in another one is named with it, `outer.part`.
+Base.@nospecializeinfer function _said_told(s, @nospecialize(given))::String
+    state = _state_behind(s, given)
+    isnothing(state) && return _said_whole(s, given)
+    for (name, member) in s.source.build.held_states
+        path = _path_to(member.record, given, String(name))
+        path == String(name) || return path
+    end
+    state.name
+end
 # The name of the field of `x` that is `given`, as `k.a`, where `x` has the name `name`, or that name where none is.
 Base.@nospecializeinfer function _path_to(@nospecialize(x), @nospecialize(given), name::String)::String
     x === given || !(x isa NamedTuple) || for field in fieldnames(typeof(x))
@@ -1914,13 +1993,14 @@ Base.@nospecializeinfer function _path_to(@nospecialize(x), @nospecialize(given)
     end
     name
 end
-function _renewed_said(s, @nospecialize(f), name::String, @nospecialize(given), writes::_WrittenHow)
-    caller = _said_whole(s, given)
+function _renewed_said(s, @nospecialize(f), name::String, @nospecialize(given), writes::_WrittenHow,
+        state::Bool=false)
+    caller = state ? _said_told(s, given) : _said_whole(s, given)
     haskey(s.records, Symbol(caller)) && (caller = _path_to(s.records[Symbol(caller)], given, caller))
     into = _TOLD in writes.into || _TOLD in writes.anew ? name : caller
     "`$(f.name)` gives `$caller` another value, and reads its argument `$name` after that, which the call gave the value of " *
-        "`$caller`. In Julia `$name` is still the named tuple from before. Here it would be the new one: the update keeps no " *
-        "copy of it, since it also writes into `$into`. Read what you need of `$name` before that line, as in " *
+        "`$caller`. In Julia `$name` is still the $(state ? "state" : "named tuple") from before. Here it would be the new one: the " *
+        "update keeps no copy of it, since it also writes into `$into`. Read what you need of `$name` before that line, as in " *
         "`before = $name.$(fieldname(typeof(given), 1))`"
 end
 # The update `f` can write a field of its argument `name`, so the call hands it the value `slot` itself. Julia reads that value
@@ -5709,17 +5789,22 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
     end
     x isa Expr || throw(ArgumentError("unsupported reactive method statement $x"))
     if x.head === :block
-        items, told = Any[], nothing
+        items, told, round = Any[], nothing, nothing
         # The front end writes questions in front of a statement, and then `of` is that of the statement.
-        final = findlast(a -> !(a isa Union{LineNumberNode,_Authored}),x.args)
+        final = findlast(a -> !(a isa _BESIDE_LINES),x.args)
         for (i,a) in enumerate(x.args)
             if a isa LineNumberNode
                 line = a
             elseif a isa _Authored
                 told = a.said
+            elseif a isa _RoundLine
+                round = a
             else
-                push!(items,_kr_block(a,env,line,caller,derived,isnothing(told) && i == final ? of : told))
-                told = nothing
+                built = _kr_block(a,env,line,caller,derived,isnothing(told) && i == final ? of : told)
+                isnothing(round) || (built = _kr_call(:_kernel_round!,env,built,_kr_member(round.of,env),QuoteNode(round.kind),
+                    round.name isa Symbol ? QuoteNode(round.name) : nothing,_statement_said(round.said),round.back,_kr_place(line)))
+                push!(items,built)
+                told = round = nothing
             end
         end
         return length(items) == 1 ? only(items) : _kr_call(:Sequence,items...)
@@ -7066,9 +7151,9 @@ end
 # The argument that the body's first statement stores, as in `z.momentum = momentum`,
 # when nothing else mentions it: no later statement, no default and no return.
 # A caller then need not hold its value across the call (`_kernel_expand`). What the author wrote for a statement
-# (`_Authored`) is none.
+# (`_Authored`) is none, and neither is the mark of a round (`_RoundLine`).
 function _kr_read_first(body, arguments, returns, defaults)
-    statements = filter(x -> !(x isa Union{LineNumberNode,_Authored}), Meta.isexpr(body,:block) ? body.args : Any[body])
+    statements = filter(x -> !(x isa _BESIDE_LINES), Meta.isexpr(body,:block) ? body.args : Any[body])
     isempty(statements) && return ()
     store = first(statements)
     Meta.isexpr(store,:(=),2) || return ()

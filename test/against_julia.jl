@@ -4,7 +4,8 @@
 #
 # - A few texts that are right on every route, with every place and every kind of such a text at least once.
 # - Those that are known to give another value than plain Julia without a word (against_julia/known_wrong.toml), as
-#   broken tests. One that becomes right or is refused fails here, and is then taken out of that list.
+#   broken tests. One that becomes right or is refused fails here, and is then taken out of that list. Those that were
+#   wrong once stand in the same file, and have to be right.
 #
 # All texts run by hand (against_julia/run.jl), and against_julia/outcomes.toml has what became of each.
 using Test, TOML
@@ -17,9 +18,11 @@ using Test, TOML
     names, rows... = split.(readlines(table), '\t')
     cases = [Dict(zip(names, row)) for row in rows]
     known(case) = case["place"] == "known wrong"
-    listed = TOML.parsefile(joinpath(@__DIR__, "against_julia", "known_wrong.toml"))["text"]
+    listed = TOML.parsefile(joinpath(@__DIR__, "against_julia", "known_wrong.toml"))
+    once, listed = listed["once"], get(listed, "text", [])
     wrong_in = Dict(x["form"] => get(x, "wrong_in", "interpreter") for x in listed)
-    @test any(known, cases) && !all(known, cases)
+    @test count(known, cases) == length(listed) && count(case -> case["place"] == "once wrong", cases) == length(once) > 0
+    @test any(case -> case["place"] ∉ ("known wrong", "once wrong"), cases)
     @testset "$(case["place"]) <- $(case["kind"]): $(case["text"])" for case in cases
         if known(case)
             route = wrong_in[case["kind"]]

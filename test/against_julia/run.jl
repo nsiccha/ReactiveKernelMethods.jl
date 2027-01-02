@@ -59,7 +59,7 @@ const HEAD = join(["place", "kind", "number", "beside", "interpreter", "julia", 
     "s interpreter", "s julia", "s jax", "text", "plain Julia", "said"], '\t')
 function main()
     alone(texts) = [(; text, julia=nothing) for text in texts]
-    texts = "fixed" in ARGS ? [alone(Texts.fixed()); Texts.known_wrong()] :
+    texts = "fixed" in ARGS ? [alone(Texts.fixed()); Texts.once_wrong(); Texts.known_wrong()] :
         "known" in ARGS ? Texts.known_wrong() : alone(chosen())
     filter!(t -> occursin(option("only", ""), Texts.title(t.text)), texts)
     named = option("texts", "")
