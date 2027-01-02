@@ -9,6 +9,22 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.108
+
+### Faster steps of `prepare_julia`
+
+- Each broadcast of a compiled method runs in a small function of its own, and
+  no longer inside the one large function of the method. In a NUTS step with a
+  diagonal metric and a cheap target, this took about 0.6 of the time with 100
+  coordinates and about 0.9 with 10. With a dense metric the gain was 3 to 4
+  percent. The machine was busy, so take these as rough figures.
+- The results are the same to the last digit, and a warm call allocates what it
+  did before. The first NUTS transition of a session was faster as well, and the
+  package image did not grow.
+- `julia_expr` shows the new form, `_julia_apart(bank) .= x .+ s .* y`. It is
+  Julia's own broadcast, with its check of the lengths and its copy of an operand
+  that overlaps the destination. Nothing changes for a caller.
+
 ## 0.1.107
 
 ### ReactiveKernels 0.2.538

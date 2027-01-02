@@ -16,7 +16,7 @@
         control = args[7]
         logdensity = args[8]
         gradient = _julia_argument!(gradient_buffer, args[9])
-        velocity = (velocity_buffer .= inverse_mass .* momentum)
+        velocity = (_julia_apart(velocity_buffer) .= inverse_mass .* momentum)
         energy = dot(momentum, velocity) / 2 - logdensity
         (z0_position, z0_logdensity, z0_gradient) = (_julia_store!(z0_position_buffer, position), logdensity, _julia_store!(z0_gradient_buffer, gradient))
         finite_gradient = _julia_store!(nothing, ws.kernels.compute_finite_gradient(gradient))
@@ -26,14 +26,14 @@
                 energy_error = energy - energy0
             else
                 for iteration = 1:count
-                    momentum = (momentum_buffer .= momentum .+ (step_size / 2) .* gradient)
-                    velocity = (velocity_buffer .= inverse_mass .* momentum)
-                    position = (position_buffer .= position .+ step_size .* velocity)
+                    momentum = (_julia_apart(momentum_buffer) .= momentum .+ (step_size / 2) .* gradient)
+                    velocity = (_julia_apart(velocity_buffer) .= inverse_mass .* momentum)
+                    position = (_julia_apart(position_buffer) .= position .+ step_size .* velocity)
                     joint10 = _julia_store!(joint10_buffer, ws.kernels.value_and_gradient(position, control))
                     gradient = _julia_store!(gradient_buffer, joint10[2])
-                    momentum = (momentum_buffer .= momentum .+ (step_size / 2) .* gradient)
+                    momentum = (_julia_apart(momentum_buffer) .= momentum .+ (step_size / 2) .* gradient)
                 end
-                velocity = (velocity_buffer .= inverse_mass .* momentum)
+                velocity = (_julia_apart(velocity_buffer) .= inverse_mass .* momentum)
                 logdensity = joint10[1]
                 energy = dot(momentum, velocity) / 2 - logdensity
                 energy_error = energy - energy0

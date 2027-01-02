@@ -45,7 +45,7 @@
         gradient = args[11]
         local input_leaves = _julia_data_leaves((args[3],))
         (momentum0, tree_key) = _julia_results!((momentum0_buffer, nothing), ws.kernels.momentum_and_tree((momentum0_buffer, nothing), key, position, inverse_mass), input_leaves, ())
-        velocity = (velocity_buffer .= inverse_mass .* momentum0)
+        velocity = (_julia_apart(velocity_buffer) .= inverse_mass .* momentum0)
         energy = dot(momentum0, velocity) / 2 - logdensity
         energy0 = energy
         (left_position, left_momentum, left_logdensity, left_gradient) = (_julia_store!(left_position_buffer, position), _julia_keep!(left_momentum_buffer, momentum0, input_leaves, ()), logdensity, _julia_store!(left_gradient_buffer, gradient))
@@ -81,14 +81,14 @@
                 index = index + 1
                 more = index < count
                 loop_leaf = index - 1
-                momentum = (momentum_buffer .= momentum .+ (signed_step / 2) .* gradient)
-                drift_velocity = (drift_velocity_buffer .= inverse_mass .* momentum)
-                position = (position_buffer .= position .+ signed_step .* drift_velocity)
+                momentum = (_julia_apart(momentum_buffer) .= momentum .+ (signed_step / 2) .* gradient)
+                drift_velocity = (_julia_apart(drift_velocity_buffer) .= inverse_mass .* momentum)
+                position = (_julia_apart(position_buffer) .= position .+ signed_step .* drift_velocity)
                 joint8 = _julia_store!(joint8_buffer, (_oracle_value!(oracle, ws.oracle_frames[1], joint8_buffer[2], position, control)::Float64, joint8_buffer[2]))
                 gradient = _julia_store!(gradient_buffer, joint8[2])
-                momentum = (momentum_buffer .= momentum .+ (signed_step / 2) .* gradient)
+                momentum = (_julia_apart(momentum_buffer) .= momentum .+ (signed_step / 2) .* gradient)
                 n_states = n_states + 1
-                velocity = (velocity_buffer .= inverse_mass .* momentum)
+                velocity = (_julia_apart(velocity_buffer) .= inverse_mass .* momentum)
                 logdensity = joint8[1]
                 energy = dot(momentum, velocity) / 2 - logdensity
                 energy_error = energy0 - energy
@@ -109,7 +109,7 @@
                     end
                     half_weight = _julia_store!(nothing, LogExpFunctions.logaddexp(half_weight, energy_error))
                     half_accept = _julia_store!(nothing, LogExpFunctions.logaddexp(half_accept, log_accept))
-                    half_sum = (half_sum_buffer .= half_sum .+ momentum)
+                    half_sum = (_julia_apart(half_sum_buffer) .= half_sum .+ momentum)
                 end
                 (tree_first, tree_sum) = (_julia_store!(tree_first_buffer, momentum), _julia_store!(tree_sum_buffer, half_sum))
                 height = 0
@@ -118,9 +118,9 @@
                     condition2 || break
                     waiting_first = _julia_store!(waiting_first_buffer, ws.kernels.compute_waiting_first(pending_first, height))
                     waiting_sum = _julia_store!(waiting_sum_buffer, ws.kernels.compute_waiting_sum(pending_sum, height))
-                    rho = (rho_buffer .= (half_sum .- waiting_sum) .+ waiting_first)
-                    turns_71_inner = (turns_71_inner_buffer .= rho .- (waiting_first .+ momentum) ./ 2)
-                    turns_71_v_a = (turns_71_v_a_buffer .= inverse_mass .* waiting_first)
+                    rho = (_julia_apart(rho_buffer) .= (half_sum .- waiting_sum) .+ waiting_first)
+                    turns_71_inner = (_julia_apart(turns_71_inner_buffer) .= rho .- (waiting_first .+ momentum) ./ 2)
+                    turns_71_v_a = (_julia_apart(turns_71_v_a_buffer) .= inverse_mass .* waiting_first)
                     turns_71_result = (dot(turns_71_v_a, turns_71_inner) <= 0) | (dot(velocity, turns_71_inner) <= 0)
                     turning = turns_71_result
                     (tree_first, tree_sum) = (_julia_store!(tree_first_buffer, waiting_first), _julia_store!(tree_sum_buffer, waiting_sum))
@@ -150,18 +150,18 @@
                 end
                 weight = _julia_store!(nothing, LogExpFunctions.logaddexp(weight, half_weight))
             end
-            total = (total_buffer .= total .+ half_sum)
+            total = (_julia_apart(total_buffer) .= total .+ half_sum)
             if forward
-                turns_77_inner = (turns_77_inner_buffer .= total .- (left_momentum .+ momentum) ./ 2)
-                turns_77_v_a = (turns_77_v_a_buffer .= inverse_mass .* left_momentum)
-                velocity = (velocity_buffer .= inverse_mass .* momentum)
+                turns_77_inner = (_julia_apart(turns_77_inner_buffer) .= total .- (left_momentum .+ momentum) ./ 2)
+                turns_77_v_a = (_julia_apart(turns_77_v_a_buffer) .= inverse_mass .* left_momentum)
+                velocity = (_julia_apart(velocity_buffer) .= inverse_mass .* momentum)
                 turns_77_result = (dot(turns_77_v_a, turns_77_inner) <= 0) | (dot(velocity, turns_77_inner) <= 0)
                 far_turn = turns_77_result
                 (right_position, right_momentum, right_logdensity, right_gradient) = (_julia_store!(right_position_buffer, position), _julia_keep!(right_momentum_buffer, momentum, input_leaves, ()), logdensity, _julia_store!(right_gradient_buffer, gradient))
             else
-                turns_81_inner = (turns_81_inner_buffer .= total .- (right_momentum .+ momentum) ./ 2)
-                turns_81_v_a = (turns_81_v_a_buffer .= inverse_mass .* right_momentum)
-                velocity = (velocity_buffer .= inverse_mass .* momentum)
+                turns_81_inner = (_julia_apart(turns_81_inner_buffer) .= total .- (right_momentum .+ momentum) ./ 2)
+                turns_81_v_a = (_julia_apart(turns_81_v_a_buffer) .= inverse_mass .* right_momentum)
+                velocity = (_julia_apart(velocity_buffer) .= inverse_mass .* momentum)
                 turns_81_result = (dot(turns_81_v_a, turns_81_inner) <= 0) | (dot(velocity, turns_81_inner) <= 0)
                 far_turn = turns_81_result
                 (left_position, left_momentum, left_logdensity, left_gradient) = (_julia_store!(left_position_buffer, position), _julia_keep!(left_momentum_buffer, momentum, input_leaves, ()), logdensity, _julia_store!(left_gradient_buffer, gradient))
