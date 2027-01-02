@@ -9,6 +9,37 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.109
+
+### A loop over columns, rows or entries means what it means in Julia
+
+- **Another value than before, now Julia's:** in an update, a write into the
+  variable of a loop over `eachcol(A)` or `eachrow(A)` now reaches `A`. In earlier
+  versions `for q in eachcol(A); q[1] = 0.0; end` left `A` as it was, without an
+  error. The same holds for `q .= x`, `q .+= x`, `copy!(q, x)`, a write in a branch
+  or an inner loop, and `for (j, q) in enumerate(eachcol(A))`. **What to look
+  for:** an update that writes into the variable of such a loop and uses it as a
+  buffer of its own. Write `q = copy(q)` in its first line.
+- **Another value than before, now Julia's:** a loop goes on over the array that it
+  began with when its body gives the name of that array another value, as in
+  `for x in v; s += x; v = 2 .* v; end`. In earlier versions the next round read the
+  new array. The same holds for `eachcol(A)`, `eachrow(A)` and `enumerate(v)`. A
+  write into the array, as `v .= 2 .* v`, is seen by later rounds as before.
+- **Breaking:** an update is refused when it is built where such a loop would miss
+  a write or a new array. In earlier versions most of these gave another value
+  than Julia without an error. The message says what to write.
+  - An update that the loop calls with `q` writes into it, a second name of `q` is
+    written, or `q` is read after a line or a call has written into `A`. Go over the
+    numbers: in `for k in axes(A, 2)`, take `q = A[:, k]` and put it back with
+    `A[:, k] = q`.
+  - An update that the loop calls gives the array another value. Write
+    `rounds = copy(v)` before the loop and go over `rounds`. This is refused also
+    where the loop makes no further round after the call, which was right before.
+  - The loop both writes into the array and gives its name another value. Give the
+    new value a name of its own in the loop.
+- A loop that only reads its columns, rows or entries, and gives the array no other
+  value, is built as before.
+
 ## 0.1.108
 
 ### ReactiveKernels 0.2.538

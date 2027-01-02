@@ -237,6 +237,79 @@ end
     right("act!(1.0, y)"; updates="act!(a, r) = begin\nout = a * sum(r)\ny[1] = 7.0\nend")
 end
 
+const WITH_MATRIX = (; INPUTS..., M=[1.0 2.0; 0.5 0.25; 4.0 0.125], v=[0.5, 0.25, 0.75], arr=(; at=[1.0 2.0 3.0; 4.0 5.0 6.0]))
+# In Julia the variable of `for el in eachcol(M)` shows a column of `M`. Here it has a copy, which goes back into `M` after each
+# line that writes into it.
+@testset "the variable of a loop over columns or rows is written" begin
+    right(body, outputs=(:out, :M); updates="") = @test gives_julias_values(body, outputs; updates, inputs=WITH_MATRIX)
+    @testset "$write" for write in ("el[1] = 9.0", "el .= 7.0", "el .+= 1.0", "el[1] += 1.0", "copy!(el, 2 .* el)", "copyto!(el, 2 .* el)",
+            "el[1] = two!()", "if el[1] > 1.5\nel[1] = 9.0\nelse\nel[2] = 8.0\nend", "el[1] > 1.5 && (el[1] = 9.0)",
+            "for i in 1:2\nel[i] += el[i + 0]\nend", "el[1] = 9.0\nout += sum(el) + sum(M)\nel[2] = el[1] + 1",
+            "el[1] = 9.0\nel[2] > 0.3 && continue\nel[2] = 7.0", "el[1] = 9.0\nbreak", "el[2] < 0.3 && break\nel[1] = 9.0",
+            # From its new value on the name is no column any more.
+            "el[1] = 9.0\nel = 2 .* el\nel[1] = 7.0\nout += sum(el)")
+        for over in ("eachcol(M)", "eachrow(M)")
+            right("for el in $over\n$write\nend"; updates="two!() = begin\nx += 1.0\nreturn 2.0\nend")
+        end
+    end
+    right("for (j, el) in enumerate(eachcol(M))\nel[1] = 10.0 * j\nend")
+    right("for el in eachcol(arr.at)\nel[1] = 9.0\nend\nout = arr.at[1, 2]", (:out,))
+    right("A = 2 .* M\nfor el in eachcol(A)\nel[1] = 9.0\nend\nout = sum(A)")
+    right("for el in eachcol(2 .* M)\nel[1] = 9.0\nout += sum(el)\nend")
+    right("for el in eachcol(M)\nel[1] = 9.0\nend\nfor el in eachrow(M)\nel[1] += 1.0\nend")
+    right("fills!(M)"; updates="fills!(A) = begin\nfor el in eachcol(A)\nel .= v\nend\nend")
+    for read in ("M[1, 1]", "sum(M)")
+        right("out = $read + stir!()"; updates="stir!() = begin\nfor el in eachcol(M)\nel[1] = 9.0\nend\nreturn 2.0\nend")
+    end
+    # A loop that reads alone, and one that reads a column before it is written.
+    right("for el in eachcol(M)\nout += sum(el)\nend")
+    right("for (j, el) in enumerate(eachcol(M))\nout += el[1]\nM[:, j] = v\nend")
+end
+@testset "what would miss a write by the variable of a loop, or one into its array, is refused" begin
+    puts, moves = "puts!(p) = begin\np[1] = 9.0\nend", "moves!(p) = begin\nM .= 2 .* M\nout += p[1]\nend"
+    refused(words, body; updates="") = @test_throws words build(updates, body, (:out, :M); inputs=WITH_MATRIX)
+    column(part, wrote, read) =
+        "goes over the $(part)s of `M` as `el`, writes into `$wrote`, and reads `$read` after that. In Julia `el` shows the $part"
+    refused(column("column", "el", "M"), "for el in eachcol(M)\nputs!(el)\nend"; updates=puts)
+    refused(column("row", "el", "M"), "for el in eachrow(M)\nputs!(el)\nend"; updates=puts)
+    refused(column("column", "M", "el"), "for (j, el) in enumerate(eachcol(M))\nM[:, j] = v\nout += el[1]\nend")
+    refused(column("column", "M", "el"), "for el in eachcol(M)\nmoves!(el)\nend"; updates=moves)
+    # The build cannot say whether `el` is the column, or which one.
+    refused(column("column", "el", "M"), "for el in eachcol(M)\nif c\nel = 2 .* el\nend\nel[1] = 9.0\nend")
+    refused(column("column", "el", "M"), "for (j, el) in enumerate(eachcol(M))\nj = 1\nel[1] = 9.0\nend")
+    refused("goes over the columns of `M'` as `el`, writes into `el`, and the caller gets `M` back", "for el in eachcol(M')\nel[1] = 9.0\nend")
+    refused("gives the array `el` a second name, `t`, writes into `t`", "for el in eachcol(M)\nt = el\nt[1] = 9.0\nend")
+    # What the words say to write.
+    right(body; updates="") = @test gives_julias_values(body, (:out, :M); updates, inputs=WITH_MATRIX)
+    right("for k in axes(M, 2)\nel = M[:, k]\nputs!(el)\nM[:, k] = el\nend"; updates=puts)
+    right("for k in axes(M, 1)\nel = M[k, :]\nputs!(el)\nM[k, :] = el\nend"; updates=puts)
+    right("for k in axes(M, 2)\nM[:, k] = v\nel = M[:, k]\nout += el[1]\nend")
+end
+# In Julia a loop goes on over the array that it began with, whatever the name of that array gets in a round.
+@testset "the array that a loop goes over gets another value in the loop" begin
+    right(body; updates="") = @test gives_julias_values(body, (:out, :M, :v); updates, inputs=WITH_MATRIX)
+    grows = "grows!() = begin\nv = 2 .* v\nM = 2 .* M\nend"
+    right("for e in v\nout += e\nv = 2 .* v\nend")
+    right("for e in v\nv = 2 .* v\nout += e\nend")
+    right("for (i, e) in enumerate(v)\nout += i * e\nif e < 0.3\nv = 2 .* v\nbreak\nend\nend")
+    right("for el in eachcol(M)\nM = 2 .* M\nout += el[1]\nend")
+    right("for el in eachcol(arr.at)\nout += el[1]\narr.at = 2 .* arr.at\nend")
+    right("for e in v\nfor g in v\nout += e * g\nend\nv = 2 .* v\nend")
+    # A write into the array reaches later rounds, and a new value before or after the loop is none in it.
+    right("for e in v\nout += e\nv .= 2 .* v\nend")
+    right("for i in 1:2\nfor e in v\nout += e\nend\ngrows!()\nend"; updates=grows)
+    refused(words, body; updates="") = @test_throws words build(updates, body, (:out, :M, :v); inputs=WITH_MATRIX)
+    refused("goes over `v` in a loop, and `v` gets another value in that loop", "for e in v\nout += e\ngrows!()\nend"; updates=grows)
+    refused("go over `eachcol(rounds)`", "for el in eachcol(M)\nout += el[1]\ngrows!()\nend"; updates=grows)
+    refused("goes over `v` in a loop that writes into that array and gives `v` another value as well",
+        "for (i, e) in enumerate(v)\nv[3] = 5.0\nout += e\nif i == 2\nv = 2 .* v\nend\nend")
+    refused("goes over `M'` in a loop that writes into `M`", "for el in eachcol(M')\nout += el[1]\nM[1, :] = [7.0, 7.0]\nend")
+    # What the words say to write.
+    right("rounds = copy(v)\nfor e in rounds\nout += e\ngrows!()\nend"; updates=grows)
+    right("rounds = copy(M)\nfor el in eachcol(rounds)\nout += el[1]\ngrows!()\nend"; updates=grows)
+    right("t = copy(v)\nfor (i, e) in enumerate(v)\nv[3] = 5.0\nout += e\nif i == 2\nt = 2 .* v\nend\nend\nv = t")
+end
+
 @testset "a write to a named tuple under one of two names, and a read under the other, is refused" begin
     refused(old, new, wrote, read, body, outputs=(:out,); updates="", by="go!", back=false) =
         @test_throws second("named tuple", old, new, wrote, read; by, back) build(updates, body, outputs)

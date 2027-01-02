@@ -5709,17 +5709,22 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
     end
     x isa Expr || throw(ArgumentError("unsupported reactive method statement $x"))
     if x.head === :block
-        items, told = Any[], nothing
+        items, told, round = Any[], nothing, nothing
         # The front end writes questions in front of a statement, and then `of` is that of the statement.
-        final = findlast(a -> !(a isa Union{LineNumberNode,_Authored}),x.args)
+        final = findlast(a -> !(a isa _BESIDE_LINES),x.args)
         for (i,a) in enumerate(x.args)
             if a isa LineNumberNode
                 line = a
             elseif a isa _Authored
                 told = a.said
+            elseif a isa _RoundLine
+                round = a
             else
-                push!(items,_kr_block(a,env,line,caller,derived,isnothing(told) && i == final ? of : told))
-                told = nothing
+                built = _kr_block(a,env,line,caller,derived,isnothing(told) && i == final ? of : told)
+                isnothing(round) || (built = _kr_call(:_kernel_round!,env,built,_kr_member(round.of,env),QuoteNode(round.kind),
+                    round.name isa Symbol ? QuoteNode(round.name) : nothing,_statement_said(round.said),round.back,_kr_place(line)))
+                push!(items,built)
+                told = round = nothing
             end
         end
         return length(items) == 1 ? only(items) : _kr_call(:Sequence,items...)
@@ -7066,9 +7071,9 @@ end
 # The argument that the body's first statement stores, as in `z.momentum = momentum`,
 # when nothing else mentions it: no later statement, no default and no return.
 # A caller then need not hold its value across the call (`_kernel_expand`). What the author wrote for a statement
-# (`_Authored`) is none.
+# (`_Authored`) is none, and neither is the mark of a round (`_RoundLine`).
 function _kr_read_first(body, arguments, returns, defaults)
-    statements = filter(x -> !(x isa Union{LineNumberNode,_Authored}), Meta.isexpr(body,:block) ? body.args : Any[body])
+    statements = filter(x -> !(x isa _BESIDE_LINES), Meta.isexpr(body,:block) ? body.args : Any[body])
     isempty(statements) && return ()
     store = first(statements)
     Meta.isexpr(store,:(=),2) || return ()

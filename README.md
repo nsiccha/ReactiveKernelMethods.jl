@@ -346,12 +346,23 @@ and a method's name says what the method does:
   under either name before the first draw, also in the line of the draw, as in
   `other.counter + randn(rng)`. A method that reads it under the other name after
   the draw is refused.
-- The build does not see a second name in four places: where a function of Julia
+- In `for q in eachcol(A)` and `for q in eachrow(A)`, `q` shows a column or a row
+  of `A`, as in Julia: `q[1] = 0.0`, `q .= x` and `copy!(q, x)` write into `A`. A
+  method is refused when it is built where a write would be missed: where an
+  update that is given `q` writes into it, where a second name of `q` is written,
+  and where `q` is read after a write into `A`. Go over the numbers there: in
+  `for k in axes(A, 2)`, take the column with `q = A[:, k]` and put it back with
+  `A[:, k] = q`.
+- A loop goes on over the array that it began with, as in Julia, also after the
+  body gives the name of that array another value, as `v = 2 .* v` in
+  `for x in v`. Where an update that the body calls does that, the method is
+  refused. Write `rounds = copy(v)` before the loop and go over `rounds`.
+- The build does not see a second name in three places: where a function of Julia
   gives back the very array that it was given, as `same(y) = y`, or one of the
   named tuple that it was given, as `first_field(z) = z.p`, where a name lasts
-  from one method of a state to the next, in an entry of a bank or of a tuple of
-  named tuples, as `row = rows[i]`, and in the column or row of a loop, as `q` in
-  `for q in eachcol(A)`. Write `copy` there if one of the two is written.
+  from one method of a state to the next, and in an entry of a bank or of a tuple
+  of named tuples, as `row = rows[i]`. Write `copy` there if one of the two is
+  written.
 - A named tuple, a random stream or a state that is handed whole to an update is
   the caller's own. `copy!(r, q)` gives the caller's the whole value,
   `r.counter = 0` writes its field, and a random stream moves with each draw. An
