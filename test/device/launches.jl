@@ -209,7 +209,7 @@ end
 gatherer(l::Launch; options...) = prepare_device(gathering(), first(GATHERERS);
     chains=CHAINS, bindings=(; pass=passed), l.options..., options...)
 
-# With the storage of a processor every chain on a card would end with the number -1.
+# With the storage of a processor every chain on a card would fail.
 function test_parts_in_a_list(l::Launch)
     @testset "parts of two vectors in a list find storage on $(l.name)" begin
         inputs = there(l, stacked([Base.structdiff(c, (; total=0)) for c in GATHERERS]))

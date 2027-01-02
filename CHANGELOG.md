@@ -75,8 +75,8 @@ this file. An entry that breaks something a dependant relies on says
 - `prepare_device(program, prototypes; to = CuArray)` without `storage` now
   works out the storage that a chain needs on the card. It took the number of a
   processor. Where `bindings` has a Julia function and a kernel of the method
-  collects parts of several vectors in a list, a card can need more, and the
-  chains then failed with the number -1, which `device_failure` explains. No
+  collects parts of several vectors in a list, a card can need more. The chains
+  then failed, and `device_failure` said that their storage can have run out. No
   result was wrong. A `storage` that you gave by hand for this reason can go.
 
 ### A variable reassigned around a kernel in an argument of a bound call
