@@ -76,7 +76,7 @@ function attempt(f, what)
     flush(stderr)
 end
 
-for test in (test_answers, test_derived_gradient, test_streams, test_thrown_error, test_stream_step)
+for test in (test_answers, test_derived_gradient, test_streams, test_parts_in_a_list, test_thrown_error, test_stream_step)
     attempt(() -> test(ON_CARD), string(test))
 end
 const SETUPS = map(one_step, RULES)

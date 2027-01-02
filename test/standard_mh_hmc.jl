@@ -113,7 +113,13 @@ end
             @test out.log_acceptance ≈ expected.log_acceptance atol=(10 * Base.eps(T))
             @test calls[] == n + !cached
         end
-        @test_throws ArgumentError transition!(prepared; inverse_mass=-A)
+        @test_throws "inverse_mass must be positive definite" transition!(prepared; inverse_mass=-A)
+        if A isa Matrix
+            rounded = [A[1, 1] A[1, 2]; nextfloat(A[2, 1]) A[2, 2]]
+            @test_throws "inverse_mass must be symmetric" transition!(prepared; inverse_mass=rounded)
+            @test_throws "inverse_mass must be symmetric" hamiltonian_monte_carlo(target; position=q, momentum=p,
+                uniform=T(.5), step_size=T(.2), n_steps=3, inverse_mass=rounded)
+        end
         @test_throws DimensionMismatch run!(m; inverse_mass=T[1])
         if cached
             @test_throws ArgumentError transition!(prepared; gradient=-q)

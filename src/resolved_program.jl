@@ -473,7 +473,7 @@ makes in another type than its prototype's, as every other way of running
 the method does. A quantity that they leave out is not checked.
 """
 function run_resolved(program::ResolvedMethod, args...; prototypes=nothing)
-    conditions = program.graph.conditions
+    conditions = _conditions_at_entry(program.graph, program.inputs)
     if !isempty(conditions)
         length(program.inputs) == length(args) || throw(DimensionMismatch("resolved value count"))
         _check_entry(conditions, name -> args[_entry_index(program, name)])

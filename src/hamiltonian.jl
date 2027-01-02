@@ -1,7 +1,16 @@
+# The metric that a caller gives: the variances of a diagonal one, or a square matrix. A matrix that is not symmetric has a
+# refusal of its own, since `L * L'` can differ from its transpose by rounding and is then no less positive definite. It
+# is refused all the same: which of the two halves counts is the caller's choice.
 function _check_inverse_mass(mass)
-    positive = mass isa AbstractVector ? all(>(0), mass) :
-        LinearAlgebra.issymmetric(mass) && LinearAlgebra.isposdef(mass)
-    all(isfinite, mass) && positive || throw(ArgumentError("inverse mass must be positive definite"))
+    finite = all(isfinite, mass)
+    if finite && mass isa AbstractMatrix && !LinearAlgebra.issymmetric(mass)
+        i, j = Tuple(findfirst(at -> mass[at] != mass[at[2], at[1]], CartesianIndices(mass)))
+        throw(ArgumentError("inverse_mass must be symmetric, and here inverse_mass[$i, $j] is $(mass[i, j]) and " *
+            "inverse_mass[$j, $i] is $(mass[j, i]). A product such as `L * L'` can differ so by rounding. Give " *
+            "`Symmetric(M)`, which takes the upper half of `M`, or `Symmetric(M, :L)`, which takes the lower one"))
+    end
+    finite && (mass isa AbstractVector ? all(>(0), mass) : LinearAlgebra.isposdef(mass)) ||
+        throw(ArgumentError("inverse_mass must be positive definite"))
     nothing
 end
 

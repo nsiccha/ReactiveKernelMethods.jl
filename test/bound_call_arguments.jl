@@ -1,5 +1,5 @@
 using Test, ReactiveKernelMethods
-import ReactiveKernelsJAX
+import ReactiveKernels, ReactiveKernelsJAX
 
 module BoundCallArguments
 using ReactiveKernelMethods: @kernel
@@ -70,6 +70,101 @@ end
 const OFFSET = 2.0
 @kernel global_argument(x, step, f) = begin
     value = f(x + step + OFFSET)
+end
+@kernel keep_s!(st) = begin
+    st.s = st.value
+end
+function boxed_mul()
+    c = 2.0
+    @kernel state(s, told) = begin
+        value = told(2 * c, s)
+    end
+    state, v -> (c = v)
+end
+function boxed_branch()
+    c = 2.0
+    @kernel state(s, told) = begin
+        value = told(c > 0 ? s : -s, s)
+    end
+    state, v -> (c = v)
+end
+function boxed_ifelse()
+    c = 2.0
+    @kernel state(s, told) = begin
+        value = told(ifelse(c > 0, s, -s), s)
+    end
+    state, v -> (c = v)
+end
+function boxed_typed()
+    local c::Float64 = 2.0
+    @kernel state(s, told) = begin
+        value = told(2 * c, s)
+    end
+    state, v -> (c = v)
+end
+function boxed_before_build()
+    c = 2.0
+    @kernel state(s, told) = begin
+        value = told(2 * c, s)
+    end
+    c = 5.0
+    state, v -> (c = v)
+end
+function boxed_plain()
+    c = 2.0
+    @kernel state(s) = begin
+        value = 2 * c + s
+    end
+    state, v -> (c = v)
+end
+function boxed_unassigned()
+    local c
+    @kernel state(s, told) = begin
+        value = told(2 * c, s)
+    end
+    state, v -> (c = v)
+end
+function boxed_snapshot_name()
+    c = 2.0
+    c_now = c
+    @kernel state(s, told) = begin
+        value = told(2 * c_now, s)
+    end
+    c = 10.0
+    state, v -> (c = v)
+end
+function boxed_snapshot_branch()
+    c = 2.0
+    c_now = c
+    @kernel state(s, told) = begin
+        value = told(c_now > 0 ? s : -s, s)
+    end
+    c = -1.0
+    state, v -> (c = v)
+end
+function boxed_size_plain()
+    n = 2
+    @kernel state(s) = begin
+        v = zeros(n)
+        value = sum(v) + s
+    end
+    state, k -> (n = k)
+end
+function boxed_index_plain()
+    idx = 1
+    @kernel state(s, rows) = begin
+        v = rows[idx]
+        value = sum(v) + s
+    end
+    state, k -> (idx = k)
+end
+function boxed_shadowed_input()
+    c = 2.0
+    @kernel state(s, c, told) = begin
+        value = told(2 * c, s)
+    end
+    c = 10.0
+    state, v -> (c = v)
 end
 end
 
@@ -151,4 +246,74 @@ end
             @test success(pipeline(`$python $(joinpath(@__DIR__,"bound_call_arguments.py")) $dir`;stdout,stderr))
         end
     end
+end
+
+@testset "Reassigned captures around a kernel" begin
+    B = BoundCallArguments
+    told_fn = (a, b) -> a + b
+    # Cases 1-5 and 7: bound-call arguments reading a boxed local are refused at
+    # build time (before `call_arguments`), naming the variable, the call, and
+    # the `c_now = c` remedy.
+    for mk in (B.boxed_mul, B.boxed_branch, B.boxed_ifelse, B.boxed_typed,
+            B.boxed_before_build, B.boxed_unassigned)
+        state, _ = mk()
+        err = try
+            compile_state_transition(state, B.keep_s!, (; s=1.0);
+                bindings=(; told=told_fn), hints=(; value=0.0), outputs=(:s,))
+            nothing
+        catch e
+            e
+        end
+        @test err isa ArgumentError
+        msg = sprint(showerror, err)
+        @test occursin("`c`", msg)
+        @test occursin("told(", msg)
+        @test occursin("gets more than one value around the kernel", msg)
+        @test occursin("`c_now = c`", msg)
+    end
+
+    # Case 6: a plain equation without a bound call still builds with `hints`
+    # and reads the live boxed variable when the method runs.
+    plain_state, set_c! = B.boxed_plain()
+    plain = compile_state_transition(plain_state, B.keep_s!, (; s=1.0);
+        hints=(; value=0.0), outputs=(:s,))
+    plain_native = prepare_julia(plain)
+    @test run!(plain; s=1.0) == (; s=5.0)
+    @test transition!(plain_native; s=1.0) == (; s=5.0)
+    set_c!(10.0)
+    @test run!(plain; s=1.0) == (; s=21.0)
+    @test transition!(plain_native; s=1.0) == (; s=21.0)
+
+    # Binding a non-reassigned snapshot (`c_now = c`) before the kernel builds
+    # and runs through the interpreter, compiled Julia, resolved procedure, and JAX.
+    snap_state, _ = B.boxed_snapshot_name()
+    snap = compile_state_transition(snap_state, B.keep_s!, (; s=1.0);
+        bindings=(; told=told_fn), hints=(; value=0.0), outputs=(:s,))
+    @test run!(snap; s=1.0) == (; s=5.0)
+    @test transition!(prepare_julia(snap); s=1.0) == (; s=5.0)
+    @test ReactiveKernels.Procedures.interpret(resolved_procedure(snap).procedure, 1.0;
+        externals=(; told=told_fn)) == 5.0
+    @test !isempty(jax_source(snap))
+
+    snap_branch_state, _ = B.boxed_snapshot_branch()
+    snap_branch = compile_state_transition(snap_branch_state, B.keep_s!, (; s=1.0);
+        bindings=(; told=told_fn), hints=(; value=0.0), outputs=(:s,))
+    @test run!(snap_branch; s=1.0) == (; s=2.0)
+    @test transition!(prepare_julia(snap_branch); s=1.0) == (; s=2.0)
+    @test !isempty(jax_source(snap_branch))
+
+    # A recipe input of the same name as a boxed outer local is not refused.
+    shadow_state, _ = B.boxed_shadowed_input()
+    shadow = compile_state_transition(shadow_state, B.keep_s!, (; s=1.0, c=3.0);
+        bindings=(; told=told_fn), hints=(; value=0.0), outputs=(:s,))
+    @test run!(shadow; s=1.0, c=3.0) == (; s=7.0)
+
+    # Plain equations using a boxed local as an array size or heterogeneous tuple
+    # index must not fix their layout to its build-time value.
+    size_state, _ = B.boxed_size_plain()
+    @test_throws ArgumentError compile_state_transition(size_state, B.keep_s!, (; s=1.0);
+        outputs=(:s,))
+    index_state, _ = B.boxed_index_plain()
+    @test_throws ArgumentError compile_state_transition(index_state, B.keep_s!,
+        (; s=1.0, rows=(zeros(2), zeros(3))); outputs=(:s,))
 end

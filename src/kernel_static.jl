@@ -87,6 +87,15 @@ function _known_example(s, x::Symbol)
     _Example(something(found), root, fields, lender)
 end
 
+# The same where a condition asks for a size. An array that is made from sizes, as `zeros(0)` is, has its example in the
+# second pass alone. No other example of that pass decides a condition: a length can follow from values there.
+function _sized_example(s, x::Symbol)
+    known = _known_example(s, x)
+    known === _not_built && _all_from_sizes(s.source, x) || return known
+    found = _layout_found(s.source, x; again=true, spare=false)
+    isnothing(found) ? known : _Example(something(found), x, (), nothing)
+end
+
 # What `x.field` stands for. This declares nothing: a condition that the build
 # decides leaves no quantity behind.
 Base.@nospecializeinfer function _kernel_known_field(s, @nospecialize(x), field::Symbol, reads::Bool=true)
@@ -235,6 +244,14 @@ Base.@nospecializeinfer function _static_isa(s, @nospecialize(x), @nospecialize(
     example isa _Example ? _example_isa(s, example, T) : _not_built
 end
 
+# Whether each of `xs` is a tuple whose entries the build knows, for the front end's own question about a `map` (`_maps_names`).
+Base.@nospecializeinfer _static_lists(s, @nospecialize(xs::Tuple)) = all(xs) do x
+    x isa _Example && return x.value isa Tuple
+    x isa Symbol || return x isa Tuple
+    T = _type_so_far(s.source, x; spare=false)
+    T <: Tuple && isconcretetype(T)
+end
+
 # `size(x, axis)`, and `length(x)` as axis 0, of an array of the run, at the
 # example: of the quantity `root`, or of the field `fields` of the named tuple
 # it holds. The number goes nowhere into the program: a name assigned from a
@@ -257,7 +274,7 @@ const _SIZE_OPPOSITES = Dict(:(==) => :(!=), :(!=) => :(==), :< => :(>=), :(>=) 
 _size_number(@nospecialize(x)) = x isa _BuiltSize ? x.n : x
 
 Base.@nospecializeinfer function _static_size(s, @nospecialize(x), axis::Int)
-    x isa Symbol && (x = _known_example(s, x))
+    x isa Symbol && (x = _sized_example(s, x))
     x isa _Example && !isnothing(x.lent) &&
         return _LentTest(x, "for a size of ", "", axis > 1 ? "zeros($(join(2:axis+1, ", ")))" : "zeros(3)")
     x isa _Example && x.value isa AbstractArray && 0 <= axis <= ndims(x.value) || return _not_built
@@ -521,14 +538,9 @@ function _range_conditions(s, bodies, entries::Set{Symbol})
         found isa Tuple || throw(ArgumentError("`$said` must be in $range. That is tested when the method is built or at " *
             "entry, and here an equation or an update computes the value. Give the state a number, or an input that no " *
             "line assigns"))
-        root, places = first(found), Int[Base.tail(found)...]
+        root = first(found)
         if root isa Symbol
-            value, fields = s.layouts.values[root], Any[]
-            for k in places
-                push!(fields, value isa NamedTuple ? fieldname(typeof(value), k) : k)
-                value = getfield(value, k)
-            end
-            push!(out, _EntryRange(_EntryPath(root, Tuple(fields), Tuple(places)), range))
+            push!(out, _EntryRange(_end_path(s, found), range))
         else
             root in range || throw(ArgumentError("`$said` must be in $range, and the text gives it $root"))
         end
@@ -563,7 +575,9 @@ function _kr_static(x, env)
     x isa Expr || return unknown
     if x.head === :call
         f, args = x.args[1], x.args[2:end]
-        if f === :! && length(args) == 1
+        if f === _ALL_LISTS
+            return _kr_call(:_static_lists, env, Expr(:tuple, (_kr_known(a, env) for a in args)...))
+        elseif f === :! && length(args) == 1
             inner = _kr_static(args[1], env)
             return _is_not_built(inner) ? unknown : _kr_call(:_static_not, inner)
         elseif f === :isnothing && length(args) == 1 && _is_dotted_name(args[1])
@@ -1325,18 +1339,27 @@ function _asked_module(@nospecialize(op))
     mod = getfield(op, :mod)
     mod isa Module ? mod : Base
 end
+# The names that an equation captured from the block around its kernel: the
+# values read now (unassigned `Core.Box` as `_unknown_layout`) and the set of
+# names held in a `Core.Box` (assigned more than once around the kernel).
+function _equation_captures(@nospecialize(op))
+    held, boxed = Dict{Symbol,Any}(), Set{Symbol}()
+    isnothing(op) && return held, boxed
+    record = ReactiveKernels._source_record(_is_equation(op) ? getfield(op, :f) : op)
+    isnothing(record) && return held, boxed
+    for (name, value) in pairs(ReactiveKernels._source_captures(record))
+        if value isa Core.Box
+            push!(boxed, name)
+            value = isdefined(value, :contents) ? value.contents : _unknown_layout
+        end
+        held[name] = value
+    end
+    held, boxed
+end
 # Where the text of a recipe or of an equation stands. The equation has captured each name that it reads of the block
 # around the kernel. One that the block gives more than one value is in a `Core.Box`.
 _asked_place(recipe::ReactiveKernels.Recipe) = _is_equation(recipe.op) ? _asked_place(recipe.op) : _TextPlace(_asked_module(recipe))
-function _asked_place(@nospecialize(op))
-    place, record = _TextPlace(_asked_module(op)), ReactiveKernels._source_record(getfield(op, :f))
-    isnothing(record) && return place
-    for (name, value) in pairs(ReactiveKernels._source_captures(record))
-        value isa Core.Box && (value = isdefined(value, :contents) ? value.contents : _unknown_layout)
-        place.held[name] = value
-    end
-    place
-end
+_asked_place(@nospecialize(op)) = _TextPlace(_asked_module(op), first(_equation_captures(op)))
 
 # The text `x` of the equation `op` with what each macro in it stands for, as ReactiveKernels runs it.
 function _without_macros(@nospecialize(x), op)
@@ -1710,6 +1733,8 @@ that the step can write. The rest is what the syntax pass found (`_asked_beside`
 - **`unread`:** the pass cannot say what the step does to the value, so whatever the step can write counts. So it is with
   `as_own` where the name stands for a state that this one holds and that has an update of its own by a name of this one's
   (`_runs_theirs`).
+- **`handed`:** the step gives the name to an update whose text the pass does not have. That can write into an array, and
+  then the step counts with what it writes into the values that it was given (`reach` in `_Writes`).
 - **Otherwise** the pass has read what the step does under this name, and what counts is what the step writes under one of
   `others` that stands for the same value: a record under a second name, an input of a held state.
 
@@ -1731,7 +1756,7 @@ there, since the line writes after it, and only another array counts (`_Writes`)
 give the name another array and the others leave it alone. What the step writes says whether the build has one of the first.
 """
 Base.@nospecializeinfer function _kernel_beside(s, collected::_Writes, @nospecialize(name), @nospecialize(values::Tuple),
-        held::Symbol, unread::Bool, as_own::Bool, through::Bool, assigned::Bool, @nospecialize(others::Tuple), step::String,
+        held::Symbol, unread::Bool, as_own::Bool, handed::Bool, through::Bool, assigned::Bool, @nospecialize(others::Tuple), step::String,
         @nospecialize(result=nothing), call::String="")
     value = getfield(values, 1)
     held in (:late, :moved) && return _late_beside(s, collected.slots, name, value, held, step)
@@ -1758,6 +1783,9 @@ Base.@nospecializeinfer function _kernel_beside(s, collected::_Writes, @nospecia
     of_call = held === :result
     slots, whole = _slots_of(s, value), _wholes(s.source)
     counts = unread || maybe || as_own && _runs_theirs(s, values) ? writes : _written_as(writes, others, slots, whole)
+    # An array has one place, so a line of the update that writes into it is there among the writes under the name itself.
+    into = handed && !filled && any(in(collected.reach), slots) && is_of_run()
+    into && (counts = union(counts, intersect(collected.reach, slots)))
     isempty(counts) && return nothing
     of_run = !of_call && is_of_run()
     # A place that keeps a name has the record, the stream or the state itself (`_kernel_keeps`).
@@ -1775,6 +1803,8 @@ Base.@nospecializeinfer function _kernel_beside(s, collected::_Writes, @nospecia
     # A result that can be any quantity of the state, for which the name is the state itself.
     any_quantity = of_call && (value === :self || value isa _KernelWhole)
     computed || any_quantity || any(written, slots) || return nothing
+    # Where the name stands as it is, the call reads the array after the step, with what the step wrote into it.
+    into && !copied && !computed && isdisjoint(collected.anew, slots) && return nothing
     # An assignment gives a record all its fields. A step that leaves one of them alone writes into the record, and the
     # call, which has the record itself, sees that.
     !computed && !copied && _kernel_keeps(s, value) && !all(assigned_anew, slots) && return nothing
@@ -2164,6 +2194,7 @@ Base.@nospecializeinfer function _kernel_whole(s, @nospecialize(base), field::Sy
             _check_written_whole(member.scope, field)
             _kernel_unfixed(member.scope, Symbol(name, :., field), fixed isa _Built ? fixed : getfield(base, field))
         end
+        isdefined(base, field) && _check_owned_record(s.source, getfield(base, field))
         return base
     end
     # The state that handed itself to an update of a state it holds: the name is asked in the scope in which

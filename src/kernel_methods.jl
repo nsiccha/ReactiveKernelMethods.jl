@@ -376,10 +376,12 @@ mutable struct _BuildFrame
     before::Dict{Symbol,Any}         # a quantity that a line is giving its first value => what the name held, which the line still reads
     incoming::Set{Symbol}            # the fields of the state that this call read while they had a value of the build from another one
     call::String                     # the call as the text has it, for the words of a refusal
+    arrays::Set{Symbol}              # the arguments of an update that are the caller's array itself (`_shares_array`)
+    mine::Dict{Symbol,Bool}          # those that hold a copy of a named tuple or stream, since a line gives the name another value => whether a caller has the value (`_hold_given!`)
 end
 _BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,_BoundName}(), floor, Dict{Symbol,Symbol}(),
     Set{Symbol}(), Dict{Symbol,Bool}(), Set{Symbol}(), Dict{Symbol,Symbol}(), Dict{Symbol,Any}(), Any[], Dict{Symbol,Symbol}(),
-    Dict{Symbol,_KernelMember}(), Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), Set{Symbol}(), "")
+    Dict{Symbol,_KernelMember}(), Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), Set{Symbol}(), "", Set{Symbol}(), Dict{Symbol,Bool}())
 # The calls that gave a field of the state a value of the run, and those that gave it one of the build.
 struct _GivenBy
     run::Vector{_BuildFrame}
@@ -1007,6 +1009,15 @@ end
 Base.@nospecializeinfer _kernel_assign!(writes, @nospecialize(x)) = _kernel_write!(writes, x)
 # `k.a = ...`, `x += 1` and `k.n += 1`: a write like the others, but for `_WrittenHow`.
 Base.@nospecializeinfer _kernel_renew!(writes, @nospecialize(x)) = _kernel_write!(writes, x)
+# Either of them for the plain name `name`, which stands for `x` in the scope `s`: `r = ...` with `anew`, and else `r += 1`.
+# Where `r` is an argument that was told a named tuple or a stream, the line writes nothing of the caller's: the argument has
+# a copy then (`_hold_given!`).
+Base.@nospecializeinfer _kernel_name!(writes, s, name::Symbol, @nospecialize(x), anew::Bool) =
+    !(x isa Symbol) && _names_argument(s, name) ? writes : anew ? _kernel_assign!(writes, x) : _kernel_renew!(writes, x)
+function _names_argument(s, name::Symbol)
+    update = _kernel_update(s)
+    !isnothing(update) && (name in update.positional || name in update.keywords)
+end
 # `copy!(x, ...)` writes the whole of `x`, and gives it the fields of the other side where the two are named tuples. An
 # argument that a call leaves out, and whose default names a value of which the build knows nothing, is that value where
 # the equations say that it is a named tuple (`_hands_unknown!`), and the write is one to it then.
@@ -1022,17 +1033,26 @@ const _COPIED_ONTO = Symbol("#copied")
 # nothing of the value yet. As long as it does not, the line writes a copy. Where a line of the update before that call
 # finds that the value is a named tuple, it writes the value. So whoever was told one of these holds it in a copy.
 # `anew` are those of `slots` that a line can give another value, and the lines only write into the arrays of the others.
+# `reach` are all of `slots` but those that a line writes only by giving the name of an argument another value, as in
+# `p = 2 .* p`: of a number and of an array the update has a copy then.
 struct _Writes
     slots::Set{Symbol}
     open::Set{Symbol}
     anew::Set{Symbol}
+    reach::Set{Symbol}
 end
-_Writes() = _Writes(Set{Symbol}(), Set{Symbol}(), Set{Symbol}())
-Base.push!(writes::_Writes, slot::Symbol) = (push!(writes.slots, slot); push!(writes.anew, slot); writes)
+_Writes() = _Writes(Set{Symbol}(), Set{Symbol}(), Set{Symbol}(), Set{Symbol}())
+Base.push!(writes::_Writes, slot::Symbol) =
+    (push!(writes.slots, slot); push!(writes.anew, slot); push!(writes.reach, slot); writes)
+Base.@nospecializeinfer function _kernel_name!(writes::_Writes, s, name::Symbol, @nospecialize(x), anew::Bool)
+    _names_argument(s, name) || return _kernel_assign!(writes, x)
+    x isa Symbol && _kernel_assign!(_Writes(writes.slots, writes.open, writes.anew, Set{Symbol}()), x)
+    writes
+end
 # `x .= ...`, `x[i] = ...` and `copy!(x, ...)`: `x` keeps the array that it has.
 Base.@nospecializeinfer _kernel_fill!(writes, @nospecialize(x)) = _kernel_write!(writes, x)
 Base.@nospecializeinfer _kernel_fill!(writes::_Writes, @nospecialize(x)) =
-    (_kernel_write!(_Writes(writes.slots, writes.open, Set{Symbol}()), x); writes)
+    (_kernel_write!(_Writes(writes.slots, writes.open, Set{Symbol}(), writes.reach), x); writes)
 _may_write!(writes, ::Symbol) = writes
 _may_write!(writes::_Writes, slot::Symbol) = (push!(writes.open, slot); writes)
 # The same for a draw from `slot`, of which the build does not know that it is a stream. It moves the stream on if it is
@@ -1079,6 +1099,8 @@ mutable struct _GivenAnew
 end
 Base.push!(writes::_GivenAnew, ::Symbol) = writes
 _kernel_assign!(writes::_GivenAnew, x::_Part) = (x.of === _TOLD && (writes.any = true); writes)
+Base.@nospecializeinfer _kernel_name!(writes::_GivenAnew, s, ::Symbol, @nospecialize(x), anew::Bool) =
+    anew ? _kernel_assign!(writes, x) : writes
 # What a routine can write, by the way it does: `anew` are the quantities of a name that a line gives another value, as in
 # `d = (; low=1.0, high=2.0)`, and `into` those that it writes by any other line, as in `d.low = 1.0` (`_hold_renewed!`).
 # Where a field is given another value, as in `k.a = (; b=1.0)`, that depends on what is asked for, `given`: the line gives
@@ -1094,6 +1116,31 @@ Base.@nospecializeinfer _kernel_assign!(writes::_WrittenHow, @nospecialize(x)) =
 _kernel_assign!(writes::_WrittenHow, x::_Part) = (_kernel_write!(_BesideDraws(writes.anew), x); writes)
 Base.@nospecializeinfer _kernel_renew!(writes::_WrittenHow, @nospecialize(x)) =
     _has_value(x, writes.given) ? _kernel_assign!(writes, x) : (_kernel_write!(writes, x); writes)
+# What the routine `of` does with one value that it is told as the argument `name`, here `_TOLD`, and that the caller has in a
+# quantity: `into` has those of the two under whose name a line writes into the value, as `p[1] = 9.0`, `p .= q` and
+# `copy!(p, q)` do, and `anew` those that any other write gives another value: `p = 2 .* p`, `s.a = s.a .+ 1` and
+# `copy!(z, q)` for a field of `z`, and a draw, which moves the counter of its stream. A line that gives the name of another
+# argument a value, or that of an argument in an update that the routine calls, does nothing to either: that argument gets a
+# copy then (`_shares_array`).
+struct _OneValue
+    of::Any
+    name::Symbol
+    anew::Set{Symbol}
+    into::Set{Symbol}
+end
+_OneValue(@nospecialize(of), name::Symbol) = _OneValue(of, name, Set{Symbol}(), Set{Symbol}())
+Base.push!(writes::_OneValue, slot::Symbol) = (push!(writes.anew, slot); writes)
+Base.@nospecializeinfer _kernel_fill!(writes::_OneValue, @nospecialize(x)) = (_kernel_write!(_BesideDraws(writes.into), x); writes)
+Base.@nospecializeinfer _kernel_copied!(writes::_OneValue, s, @nospecialize(x)) =
+    x isa Union{Symbol,_Part} ? _kernel_fill!(writes, x) : (_kernel_write!(writes, x); writes)
+Base.@nospecializeinfer function _kernel_name!(writes::_OneValue, s, name::Symbol, @nospecialize(x), ::Bool)
+    if _names_argument(s, name)
+        _kernel_update(s) === writes.of && name === writes.name && push!(writes.anew, _TOLD)
+    else
+        _kernel_write!(writes, x)
+    end
+    writes
+end
 # Whether `x` is the value `given` or has it as a field, however deep.
 Base.@nospecializeinfer _has_value(@nospecialize(x), @nospecialize(given)) = x === given ||
     x isa Union{Tuple,NamedTuple} && any(i -> _has_value(getfield(x, i), given), 1:nfields(x))
@@ -1307,10 +1354,9 @@ end
 # The quantity among these of which the build knows nothing, or `nothing`. Where the routine writes a field of it under the
 # argument's name, the argument is that quantity, as where the call gives it, and a method without `!` is refused
 # (`_check_changes_nothing`). Where it writes none, the argument has a copy (`_hands_unknown!`), and a line of an update
-# that gives it a named tuple is refused (`_check_told_unknown`): with `hints` for the quantity the same line writes it,
-# or is refused in a free update, which has the names that it assigns to itself. A method of a state without `!` has them
-# to itself too, and changes nothing by that. With `peek`, while what an update can write is collected, it is the mark of
-# such a value (`_Unheld`, `_Asked`).
+# that gives it a named tuple is refused (`_check_told_unknown`): with `hints` for the quantity the same line is built
+# (`_hold_given!`). A method of a state without `!` has the names that it assigns to itself, and changes nothing by that.
+# With `peek`, while what an update can write is collected, it is the mark of such a value (`_Unheld`, `_Asked`).
 Base.@nospecializeinfer function _unknown_default(s, @nospecialize(f), formals::Dict{Symbol,Any}, name::Symbol, peek::Bool)
     name ∉ something(f.own, ()) || return nothing
     x = _default_names(s, f, formals, name, peek)
@@ -1372,6 +1418,24 @@ Base.@nospecializeinfer function _kernel_left_out(@nospecialize(f), formals::Dic
 end
 # What nothing else has the name of: a value that is asked for by the name under which a routine is told it.
 const _TOLD = Symbol("#told")
+# Whether the argument `name` of the update `f` is the caller's array `slot` itself. In Julia it always is, and a line that
+# writes into the array, as `p[1] = 9.0`, `p .= q` or `copy!(p, q)`, writes the one array under both names. So the
+# argument stands for the quantity where a line of the update, or of one that it calls, writes into the array under
+# either name, or under that of another argument with the same array.
+# It does not where a line gives one of the two names another value: from there on they are two arrays, and the argument
+# has a copy. The walk over the finished method refuses a line that reads the one and has missed a write into the other
+# (`_writes_under_two_names`). Nor does it stand for what an equation gives, which follows its inputs: in Julia the
+# argument is the array from before, and a write into it is lost where the equation runs again.
+# Only an array has lines that write into it, so a number always has its copy, as `rng.counter` has before a draw. What a
+# `copy!` writes may be a named tuple of which the build knows nothing yet: the write is the caller's for that too.
+Base.@nospecializeinfer function _shares_array(s, @nospecialize(f), formals::Dict{Symbol,Any},
+        handed::Union{Nothing,Dict{Symbol,Any}}, name::Symbol, slot::Symbol)
+    _declared(s.source, slot) && !_is_root(s.source, slot) && return false
+    told, writes = copy(formals), _OneValue(f, name)
+    told[name] = _Part(_TOLD, Any)
+    _formal_writes!(writes, s, f, told, handed)
+    (_TOLD in writes.into || slot in writes.into) && _TOLD ∉ writes.anew && slot ∉ writes.anew
+end
 # How the routine writes a value of which the build knows nothing, which it is told as `name`, under that name, itself or
 # in a call that it hands the name to: `:field` where it writes a field, `:copied` where it writes none and copies onto the
 # whole of it, `:drawn` where it does neither and draws from it, and else `nothing`. `r = 2 * r` and `r[1] = 0.0` are for a
@@ -1530,23 +1594,35 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     # update has a line `r = ...`, it is asked with `formals`: that line writes the caller's value, and `q` has the value of
     # the call, as in Julia.
     called = copy(formals)
+    # The arguments that are the caller's array itself (`_shares_array`).
+    arrays = Set{Symbol}()
     for name in _julia_names(fieldnames(typeof(f.defaults)))
         haskey(formals, name) && continue
         value = _unknown_default(s, f, formals, name, false)
-        own_assigned = !isnothing(f.own) && name in f.assigned
-        asked = own_assigned ? told : formals
+        # For a name that a line gives another value, the default can also name an argument that the call leaves out as well, as
+        # `r` of `u!(; q=z, r=q)`: a write to `r` before that line is one to `z` (`_hold_given!`).
+        asked = name in f.assigned ? told : formals
         named = _named_default(s, f, asked, name, true)
         hands = isnothing(named) && !isnothing(value) && _hands_unknown!(s, f, formals, handed, name, value)
         # Another value with fields, as a Cholesky factor, is handed over where the routine writes a field of it.
         other = isnothing(named) && isnothing(value) ? _fielded_default(s, f, formals, name, false) : nothing
         isnothing(value) || (unknown[name] = value)
-        isnothing(named) || !(own_assigned || _writes_told(s, f, formals, handed, name, named)) ||
+        # A line that gives the name another value leaves what the default names as it is (`_hold_given!`).
+        isnothing(named) || !(name in f.assigned || _writes_told(s, f, formals, handed, name, named)) ||
             (formals[name] = _named_default(s, f, asked, name, false))
         haskey(formals, name) || !hands || (formals[name] = value)
         haskey(formals, name) || isnothing(other) || _writes_unknown(s, f, formals, handed, name) !== :field ||
             (formals[name] = unknown[name] = other)
         haskey(formals, name) && (told[name] = formals[name]; continue)
         given = _default_names(s, f, told, name, false)
+        # `use!(; p=w)` and `use!(w; p=w)`, where the default of `p` names an array and the update writes into it.
+        if isnothing(named) && isnothing(value) && isnothing(other) && given isa Symbol && given !== :self &&
+                !isdefined(s.constants, given) && !_kernel_is_function(s, given) && name ∉ f.locals &&
+                _shares_array(s, f, formals, handed, name, given)
+            formals[name] = told[name] = given
+            push!(arrays, name)
+            continue
+        end
         isnothing(given) || given === () || given === :self || given isa NamedTuple && !isnothing(_kernel_held(s, given)) ||
             (told[name] = given)
         # A method without `!` that assigns the name has the whole of it to itself (`_keep_owned!`).
@@ -1559,6 +1635,7 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     # What stands behind the prefix is a name of the update's text, for the words of a refusal (`_text_name`).
     push!(s.source.build.starts, String(prefix) => f.name)
     prelude = MethodInstruction[]
+    mine = _hold_given!(prelude, s, f, formals, handed, prefix)
     # Passing a structured receiver preserves its reactive fields. For every
     # ordinary value argument, evaluate it now and hold it across the call
     # if the method can overwrite the field or invalidate any of its inputs.
@@ -1606,6 +1683,15 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
                 isnothing(f.own) && _unknown_value(s.source,slot) && _keep_unsure!(s, Symbol(prefix,name), slot)
                 continue
             end
+            # `use!(w, step!())` holds `w` before the step, and an array in a copy (`_kernel_keeps`). The step leaves the array
+            # alone, or the build has refused it (`_kernel_beside`). So where the update writes into the array, it is given
+            # the one that was held, and not the copy.
+            held = get(s.source.build.frame.copies, slot, slot)
+            if held !== slot && isnothing(_whole_type(s.source, held; spare=true)) &&
+                    _shares_array(s, f, formals, handed, name, held)
+                slot = formals[name] = callers[name] = held
+                push!(changed, slot)
+            end
             # What the value is, is asked only where the method changes it: an answer by the example of an input has to
             # be true at the end of the build (`_check_told`).
             affected = _kernel_affected(s.source,slot,changed,whole)
@@ -1615,8 +1701,10 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
             # field of it under the argument's name, also one that no line has read before: that write is the caller's too.
             parted = affected && !known && !unsure &&
                 (_other_fields(s.source,slot) || slot in _partly_written(whole,changed))
+            shared = affected && !known && !parted && _shares_array(s,f,formals,handed,name,slot)
+            shared && push!(arrays, name)
             asked = affected && _assigns_left_out(s,f,called,handed,name,slot) ? formals : called
-            itself = affected && (known ? _writes_told(s,f,asked,handed,name,slot) :
+            itself = shared || affected && (known ? _writes_told(s,f,asked,handed,name,slot) :
                 unsure ? _hands_unknown!(s,f,asked,handed,name,slot) :
                 parted && _writes_unknown(s,f,asked,handed,name) === :field)
             itself && _check_held_copy(s, f, name, slot)
@@ -1640,6 +1728,8 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     facts = s.source.build
     outer = facts.frame
     frame = _BuildFrame(facts.depth)
+    union!(frame.arrays, arrays)
+    merge!(frame.mine, mine)
     frame.call = occursin(String(f.name), facts.call) ? facts.call : String(f.name)
     facts.call = ""
     # What the call itself made is no value of the caller's: the syntax pass holds it under a name of its own, which
@@ -1648,6 +1738,8 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     # two arguments stand for it, as `p` and `a` of `act!(p; a=p)`, each is told: a line that gives one of them another
     # value would write what the other one reads.
     for name in keys(formals)
+        # That copy is the update's own, and a line gives the name any value.
+        haskey(mine, name) && continue
         # What the caller holds, where the value is held in a copy across the call.
         given = get(callers, name, formals[name])
         given isa Symbol && haskey(facts.said, given) && get!(facts.handed_as, given, (name, f.name))
@@ -1676,6 +1768,57 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
         _check_changes_nothing(s, f, writes.slots, again, args, kws)
     end
     built
+end
+# An argument that holds a named tuple or a stream stands for the caller's quantities themselves, since a write to a field
+# under the argument's name is the caller's too. Where a line gives the name another value, as `a = (; low=1.0)`, `a` is the
+# new value from there on, in Julia, and the caller's stays as it is. So such an argument gets a copy of what the call gave,
+# which is the update's own. Until that line, a write to a field and a draw are still the caller's, and the copy would take
+# them: they are refused wherever the run can come to them without the line (`_keep_owned!`, `_own_given!`).
+# A state that another state holds has equations, and is no value to copy: there the line is refused (`_check_state_argument`).
+# Nobody else holds what the call itself made.
+Base.@nospecializeinfer function _hold_given!(prelude, s, @nospecialize(f), formals::Dict{Symbol,Any},
+        handed::Union{Nothing,Dict{Symbol,Any}}, prefix::Symbol)
+    mine = Dict{Symbol,Bool}()
+    for name in _julia_names(f.assigned)
+        given = get(formals, name, nothing)
+        if given isa Symbol
+            (given === :self || isdefined(s.constants, given) || _kernel_is_function(s, given)) && continue
+            # The example of an input that has only the name in common can have fewer fields than the value, and the copy would
+            # lose the others. Without the fields, the line is refused (`_check_told_unknown`), and the words advise `hints`. For
+            # the name of an input they cannot say the fields of another value, so the equations of the value are asked below.
+            isnothing(_whole_type(s.source, given)) && !_named_as_input(s.source, given) && continue
+        else
+            given isa NamedTuple && isnothing(_kernel_held(s, given)) && !_holds_state(s, given) || continue
+        end
+        made = _made_by_call(s.source.build.frame, given)
+        made && !_shared_argument(s, formals, name) && continue
+        # A line in an arm that the build leaves out gives the name nothing. A name that the update has to itself has a copy
+        # in any case.
+        name in f.locals || _gives_anew(s, f, formals, handed, name) || continue
+        given isa Symbol && isnothing(_whole_type(s.source, given)) && !_ask_fields!(s.source, given) && continue
+        given isa Symbol && (given = _parts!(s.source, given))
+        saved = Symbol(prefix, :arg_, name)
+        s.source.build.said[saved] = _said_argument(f.name, name)
+        held = _clone_record!(s, saved, given, true)
+        line, slots = _kernel_copy_record(s, held, given), _record_slots(held)
+        # Until a line gives the name its new value, the two are one value in Julia, and an array of the old one can be a field
+        # of the new one, as in `a = (; a..., s=0.0)`. So the copy has the mark of a line that gives a second name.
+        push!(prelude, isnothing(s.source.layouts) ? line :
+            _name_line!(s, line, Any[given], [String(name)], [""], [slots], slots, ""; told=f.name))
+        foreach(slot -> _keep_owned!(s, f, name, slot, slot, :anew), slots)
+        formals[name] = held
+        mine[name] = !made
+    end
+    mine
+end
+# Whether an input has the name of the value in the quantity `x`, which is another one.
+_named_as_input(ctx, x::Symbol) = !isnothing(ctx.layouts) && haskey(ctx.layouts.spares, x) && first(ctx.layouts.spares[x]) in ctx.entries
+# Whether a line of `f` gives the name of its argument `name` another value in this build.
+Base.@nospecializeinfer function _gives_anew(s, @nospecialize(f), formals::Dict{Symbol,Any},
+        handed::Union{Nothing,Dict{Symbol,Any}}, name::Symbol)
+    writes = _OneValue(f, name)
+    _formal_writes!(writes, s, f, copy(formals), handed)
+    _TOLD in writes.anew
 end
 # An argument that holds a named tuple stands for the caller's quantities themselves, since a write under the argument's name
 # is the caller's too. In Julia a line of the update that gives the caller's name another value, as `d = (; low=1.0)` in
@@ -1853,20 +1996,28 @@ function _own_left!(s)
 end
 # A line writes a field of the value in `slot`, or a part of that field. Where `slot` is the copy that a method without `!`
 # or a free update has under the name of an argument that it assigns, or a part of it, the caller's value would stay as it is
-# without a word. With `hints` the build refuses the line that assigns the name (`_check_own_argument`,
-# `_check_free_argument`), so the write is refused in the same words, also where an update makes it that the name is handed
-# to. A value with fields that is no named tuple is not refused by that line, and has words of its own:
-# `(; r..., field=value)` does not make it anew.
+# without a word. So the write is refused, also where an update makes it that the name is handed to. The words for the copy
+# of an update that gives the name another value are `_written_before_said`, and it has no such refusal once that line has
+# given the name its value (`_own_given!`). The other copies have the words of the line that assigns the name, which the build
+# refuses once it knows the fields (`_check_own_argument`, `_check_free_argument`). A value with fields that is no named tuple
+# is not refused by that line, and has words of its own: `(; r..., field=value)` does not make it anew.
 function _check_owned_write(ctx, slot::Symbol)
     isnothing(ctx.layouts) && return
     for (held, own) in ctx.layouts.owned
         own.since == typemax(Int) && _is_part_of(ctx, slot, held) || continue
+        own.how === :anew && throw(ArgumentError(_owned_said(own, true)))
         found = _layout_found(ctx, own.given; again=true, spare=false)
         throw(ArgumentError(_owned_said(own, isnothing(found) || something(found) isa NamedTuple)))
     end
 end
+# The same for every quantity of a record, where a line writes the whole of it or draws from it.
+Base.@nospecializeinfer function _check_owned_record(ctx, @nospecialize(record))
+    isnothing(ctx.layouts) || isempty(ctx.layouts.owned) || foreach(slot -> _check_owned_write(ctx, slot), _record_slots(record))
+    nothing
+end
 # What is said of the copy `own`. `named` is false where the build knows that the value there is no named tuple.
 function _owned_said(own, named::Bool)
+    own.how === :anew && return _written_before_said(own.method, own.name)
     own.how === :own && return named ? _own_argument_said(own.method, own.name) : _own_fields_said(own.method, own.name)
     given = own.how === :told
     stays = given ? "the caller's value" : "the value that the default names"
@@ -1874,6 +2025,10 @@ function _owned_said(own, named::Bool)
     "$(_free_assigned_said(own.method, own.name, "of which the update writes a field", stays)). Give the new value a name " *
         "of its own"
 end
+_written_before_said(method::Symbol, name::Symbol) = "`$method` gives its argument `$name` another value in one line, and in " *
+    "another one it writes a field of `$name`, copies onto it or draws from it where `$name` can still be what the call gave. " *
+    "In Julia that changes the caller's value. Here an update that gives `$name` another value has a copy of the caller's, " *
+    "and the change would be lost. Give the new value a name of its own, as in `mine = (; $name..., field=value)`"
 _own_fields_said(method::Symbol, name::Symbol) = "`$name = ...` in `$method` gives another value to the name of an " *
     "argument of which the method writes a field. The method has a copy under that name, so the caller's value would stay " *
     "as it is. Give the new value a name of its own, and name the method `$(method)!` if it is to change what it is given"
@@ -1882,6 +2037,7 @@ _own_fields_said(method::Symbol, name::Symbol) = "`$name = ...` in `$method` giv
 Base.@nospecializeinfer function _kernel_onto!(s, @nospecialize(dest))
     ctx = s.source
     _check_only_read(s, dest)
+    dest isa NamedTuple && _check_owned_record(ctx, dest)
     dest isa Symbol && !isnothing(ctx.layouts) || return dest
     own = get(ctx.layouts.owned, dest, nothing)
     if isnothing(own) || !isnothing(_whole_type(ctx, dest))
@@ -1931,7 +2087,7 @@ Base.@nospecializeinfer function _note_given!(s, @nospecialize(f::_KernelRoutine
     _each_write(n -> push!(given, n), body)
     _each_copy((n, _) -> push!(given, n), body)
     for (name, slot) in held
-        slot in given && push!(layouts.copied, (layouts.unsure[slot], f.name, name, name in f.locals ? :free : :given))
+        slot in given && push!(layouts.copied, (layouts.unsure[slot], f.name, name, :given))
     end
 end
 # An argument of which `f` writes a field stands for the caller's quantity itself (`_kernel_expand`). In Julia it is the
@@ -2076,15 +2232,16 @@ Base.@nospecializeinfer function _check_given_argument(s, f::_KernelRoutine, nam
         "change what it is given"))
 end
 # A line of an update of a state, with `!`, gives `name` another value. If that is the name of an argument, it stands for
-# `held`. For a number or an array that is a copy which the update has to itself, as in Julia. A named tuple, a stream or a
-# state is the caller's own under the argument's name, since a write to a field of it is the caller's too, and so the line
-# would write the caller's: in Julia the name stands for the new value from there on. So the line is refused, whether the
-# build holds the named tuple as a record or as one value. What the call itself made has no caller whose value the line could
-# write (`_told_name`). Not asked in an arm that the build leaves out.
-# Where the build did not know the fields at the call, the words name `hints`: without them a `copy!` onto the argument would
-# not be built either. `value` is the named tuple that the line gives, or `nothing`. The end of the build asks the other
-# lines that give a copy of such a value another one (`_check_copied_onto`).
+# `held`. For a named tuple or a stream that is the update's own copy (`_hold_given!`), which has the new value from here on
+# (`_own_given!`), and the caller's stays as it is, as in Julia. A state that another state holds is the caller's own under
+# the argument's name and has no copy, so the line would write the caller's, and it is refused. What the call itself made has
+# no caller whose value the line could write (`_told_name`). Not asked in an arm that the build leaves out.
+# Where the build did not know the fields at the call, there is no such copy, and the words name `hints`, with which there is
+# one. `value` is the named tuple that the line gives, or `nothing`. The end of the build asks the other lines that give a
+# copy of such a value another one (`_check_copied_onto`).
 Base.@nospecializeinfer function _check_state_argument(s, name::Symbol, @nospecialize(held), @nospecialize(value=nothing))
+    # The copy of a caller's named tuple is the update's own from this line on.
+    haskey(s.source.build.frame.mine, name) && held isa NamedTuple && return foreach(slot -> _own_given!(s, slot), _record_slots(held))
     _told_name(s, name) && _holds_named_tuple(s, held) || return
     if held isa Symbol
         _check_told_unknown(s, name, value)
@@ -2108,16 +2265,17 @@ _write_told_said(name::Symbol) = "Write `copy!($name, ...)` to give it the field
     "that change, as in `$name.field = value`, or give the new value a name of its own, as in " *
     "`mine = (; $name..., field=value)`"
 # A free update assigns `name`, and has every name that it assigns to itself (`f.locals`): the name gets a quantity of
-# its own, which starts as a copy of what the argument was told. For a number or an array that is the copy that every
-# update is handed. For a named tuple or a stream a write to a field would be a write into that copy, and the caller's
-# would stay as it is without a word. So the line is refused, whether the build holds the named tuple as a record or as one
-# value, and whether the call gave it or the default of the argument names it (`_named_default`, with `told` for a default
-# that names another argument). A method of a state with `!` has only the temporaries of the syntax pass in `f.locals`, and
-# none of them is an argument: those are asked by `_check_state_argument`. One without `!` has the names that it assigns
+# its own, which starts as a copy of what the argument was told. For a named tuple or a stream that is the copy of
+# `_hold_given!`, for which a write that would be the caller's is refused, and the line is built. What has no such copy is
+# refused here: a state that another state holds, whether the call gave it or the default of the argument names it
+# (`_named_default`, with `told` for a default that names another argument). A write to a field would go into the copy, and the
+# caller's would stay as it is without a word. A method of a state with `!` has only the temporaries of the syntax pass in
+# `f.locals`, and none of them is an argument: those are asked by `_check_state_argument`. One without `!` has the names that it assigns
 # there too (`f.own`): of these an argument that holds a named tuple or a stream is refused before this, in words of its own
 # (`_check_own_argument`).
 Base.@nospecializeinfer function _check_free_argument(s, @nospecialize(f::_KernelRoutine), formals::Dict{Symbol,Any},
         told::Dict{Symbol,Any}, name::Symbol)
+    haskey(s.source.build.frame.mine, name) && return
     given = haskey(formals, name)
     if given
         _holds_named_tuple(s, formals[name]) || return
@@ -2180,11 +2338,11 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
     scope = _kernel_subscope(s, copy(formals), handed)
     if !isnothing(f.own)
         for name in _julia_names(f.assigned)
-            haskey(formals, name) && _check_own_argument(s, f, name, formals[name])
+            haskey(formals, name) && !haskey(frame.mine, name) && _check_own_argument(s, f, name, formals[name])
         end
     end
     for name in _julia_names(f.written)
-        haskey(formals, name) && _check_given_argument(s, f, name, formals[name])
+        haskey(formals, name) && !haskey(frame.mine, name) && _check_given_argument(s, f, name, formals[name])
     end
     for name in _julia_names(f.locals)
         _check_free_argument(s, f, formals, told, name)
@@ -3417,12 +3575,12 @@ end
 
 # What an argument of a call stands for that the build makes itself: a quantity, or `nothing`. No value of the run is
 # `nothing`, so it stays what the build knows. The text writes it out, or reads it by a name that is known to be it or
-# that `constants` gives.
+# that `constants` gives. A tuple of parts, as `map` makes one, is one argument and becomes one quantity.
 Base.@nospecializeinfer function _kernel_argument(s, @nospecialize(x))
     absent = x isa Symbol ? x === :nothing ||
         isdefined(s.constants,x) && x ∉ s.source.entries && isnothing(getfield(s.constants,x)) :
         x isa _Built && isnothing(x.value)
-    absent ? _Built(nothing) : _kernel_operand(s,x)
+    absent ? _Built(nothing) : _kernel_expression_value(s,x)
 end
 
 # The kernel and the arguments of a call that hands `kernel` a `nothing` among `args`: a kernel of one equation that
@@ -4976,7 +5134,8 @@ end
 # the names of `(; a, b) = r`, an entry that takes one of several results.
 function _kr_line_words(lhs, rhs, said)
     one(x) = Meta.isexpr(x,:tuple,1) && !_is_record(x) ? only(x.args) : x
-    line = _said_where(_kr_written(said))
+    said = _kr_written(said)
+    line = _said_where(said)
     left, right = string(one(lhs)), _statement_said(_said_written(one(rhs),said))
     line == "`$left = $right`" ? (left,right) : (left,right,line)
 end
@@ -5217,6 +5376,8 @@ end
 # `x op= y` is `x = x op y`. `&` and `|` compute both sides, as in Julia.
 const _kr_updates = Dict(:(+=)=>:+, :(-=)=>:-, :(*=)=>:*, :(/=)=>:/,
     :(.+=)=>:.+, :(.-=)=>:.-, :(.*=)=>:.*, :(./=)=>:./, :(&=)=>:&, :(|=)=>:|, :(.&=)=>:.&, :(.|=)=>:.|)
+# Whether the assignment `x` is `p .= v` or `p .+= v`, which write into what `p` has and give the name no other value.
+_is_dotted_write(x::Expr) = startswith(String(x.head),'.')
 
 # An assignment whose right side holds a choice that the build may decide
 # (kernel_static.jl): `x = c ? a : b` is `x = a` or `x = b` where the build
@@ -5823,7 +5984,7 @@ function _kr_beside(step, asked, said, made, env, caller)
         end
         changed = is_late(a) ? called : writes
         push!(questions,:(isnothing($given) || $(_kr_call(:_kernel_beside,env,changed,QuoteNode(a.name),part(1),QuoteNode(a.held),
-            a.unread,a.as_own,a.through,a.assigned,part(2),said,part(3),a.call))))
+            a.unread,a.as_own,a.handed,a.through,a.assigned,part(2),said,part(3),a.call))))
     end
     Expr(:let,Expr(:block,before...),Expr(:block,_kr_call(:_asked_twice,Expr(:->,writes,Expr(:block,apart,layers,questions...)),
         Expr(:->,Expr(:tuple),made),Expr(:->,collected,_kr_effects(step,env,collected,caller)))))
@@ -5890,7 +6051,9 @@ function _kr_effects(x, env, writes, caller; call_only=false)
             root = Meta.isexpr(field,:ref) ? first(field.args) : field
             into = Meta.isexpr(field,:ref) || startswith(String(x.head),".")
             anew = x.head === :(=) && field isa Symbol
-            _kr_call(into ? :_kernel_fill! : anew ? :_kernel_assign! : :_kernel_renew!,writes,_kr_member(root,env; field=:_kernel_aim))
+            aim = _kr_member(root,env; field=:_kernel_aim)
+            into ? _kr_call(:_kernel_fill!,writes,aim) : field isa Symbol ? _kr_call(:_kernel_name!,writes,env,QuoteNode(field),aim,anew) :
+                _kr_call(:_kernel_renew!,writes,aim)
         end
         return Expr(:block,calls...)
     elseif x.head in (:if,:elseif)
@@ -5917,8 +6080,8 @@ function _kr_effects(x, env, writes, caller; call_only=false)
         lookup && (effects = Expr(:if, _kr_member_call(call, env, caller), effects))
         call_only && return effects
         return Expr(:block,effects,
-            (_kr_call(t isa Symbol ? :_kernel_assign! : Meta.isexpr(t,:.) ? :_kernel_renew! : :_kernel_write!,writes,
-                _kr_member(t,env; field=:_kernel_aim))
+            (t isa Symbol ? _kr_call(:_kernel_name!,writes,env,QuoteNode(t),_kr_member(t,env; field=:_kernel_aim),true) :
+                _kr_call(Meta.isexpr(t,:.) ? :_kernel_renew! : :_kernel_write!,writes,_kr_member(t,env; field=:_kernel_aim))
                 for t in targets)...)
     elseif x.head === :kr_beside
         return _kr_effects(first(x.args),env,writes,caller)
@@ -6056,31 +6219,33 @@ end
 # collects what a text assigns asks here, in the author's text and in the lowered one: a name that is missed is taken
 # for one of whoever holds or calls the text, and written there.
 _left_places(lhs) = Meta.isexpr(lhs,(:tuple,:parameters)) ? Any[p for t in lhs.args for p in _left_places(t)] : Any[lhs]
-function _kernel_locals!(names, x, inside=false)
+# The names that `x` gives a value go to `names`. `p .+= v` writes into the array that `p` has: it counts as well where a
+# caller asks which names `x` changes, and not with `fills=false`, for the names that an update has to itself.
+function _kernel_locals!(names, x, inside=false; fills=true)
     x isa Expr && x.head !== :generator || return
     # The variable of a loop among the statements is a name of the method, and that of a loop inside an expression is not.
     if x.head === :let || Meta.isexpr(x,:function,2) || _kr_method(x) || inside && _binds_names(x)
         for (part,own) in _named_parts(x)
             inner = Symbol[]
-            _kernel_locals!(inner,part,true)
+            _kernel_locals!(inner,part,true; fills)
             append!(names,filter!(!in(own),inner))
         end
         return
     elseif x.head === :->
         # What the function declares by a `local` is its own, and so are its arguments.
         inner, own = Symbol[], _declared_names!(collect(_syntax_names!(Set{Symbol}(),first(x.args))),last(x.args))
-        _kernel_locals!(inner,last(x.args),inside)
+        _kernel_locals!(inner,last(x.args),inside; fills)
         append!(names,filter!(!in(own),inner))
         return
     end
-    if x.head === :(=) || haskey(_kr_updates,x.head)
+    if x.head === :(=) || haskey(_kr_updates,x.head) && (fills || !_is_dotted_write(x))
         for place in _left_places(first(x.args))
             place isa Symbol && place !== :_ && push!(names,place)
         end
     elseif x.head === :kr_call
         append!(names,(t for t in first(x.args) if t isa Symbol))
     end
-    foreach(((i,a),) -> _kernel_locals!(names,a,inside || _is_value_part(x,i)), enumerate(x.args))
+    foreach(((i,a),) -> _kernel_locals!(names,a,inside || _is_value_part(x,i); fills), enumerate(x.args))
     nothing
 end
 # Whether the part `i` of the statement `x` is read as a value: what is assigned, a condition, and what a call is given.
@@ -6094,7 +6259,7 @@ function _kr_written_arguments!(names, x, arguments)
     note(t) = (root = _kr_root(t); root isa Symbol && root in arguments && root ∉ names && push!(names,root))
     part(t) = t isa Expr && note(t)
     if x.head in (:(=),:.=) || haskey(_kr_updates,x.head)
-        foreach(x.head === :.= ? note : part, _left_places(first(x.args)))
+        foreach(_is_dotted_write(x) ? note : part, _left_places(first(x.args)))
     elseif x.head === :kr_call
         foreach(part, first(x.args))
     elseif x.head === :call && length(x.args) == 3 && first(x.args) in _COPIES
@@ -6106,17 +6271,19 @@ end
 
 # ---- An argument that is assigned and not read again -----------------------
 #
-# What an update is told is held in a copy where its text assigns the name
-# (`_kernel_expand`, `_kernel_expanded`), so the assignment reaches no caller.
-# An update that reads the name afterwards uses the copy as a value of its own,
-# and one that returns it hands it back. One that does neither expected the
+# What an update is told is held in a copy where its text gives the name another
+# value (`_kernel_expand`, `_kernel_expanded`), so that reaches no caller, as in
+# Julia. An update that reads the name afterwards uses the copy as a value of its
+# own, and one that returns it hands it back. One that does neither expected a
 # write to arrive, or says nothing: it is refused where the method is built.
 #
 # Whether the name is read is decided by the text alone, in every build alike:
 # a read counts wherever the text can come to it after the assignment, in the
 # next round of a loop and in an arm that a build cuts. A read that only gives
 # the name its next value is none, as in `total += xs[i]` in a loop: the sum is
-# lost all the same. `x[i] = v` and `copy!(x, v)` write into that copy too.
+# lost all the same. `x[i] = v`, `x .= v` and `copy!(x, v)` write into the array
+# that the name has. That is the caller's, or a copy of it where a line gives one
+# of the two names another value (`_shares_array`).
 #
 # What the call gives decides the rest (`_kernel_unread`, `_kernel_lost`). A
 # record that is handed whole is not copied, so a method of a state that
@@ -6139,8 +6306,8 @@ _kr_calls_update(x, layered::Bool) = x isa Expr && ((x.head === :call && first(x
     any(a -> _kr_calls_update(a,layered),x.args))
 # The names that are read from `x` on, where `live` are those read after it.
 # Each assignment to a name that is not among those goes to `found`, as `:name`
-# or, for a write into an entry and a copy, `:part`, with the name, the statement
-# and its line: the last one in the text comes first. `loop` holds what is read
+# or, for a write into an entry, a dotted one and a copy, `:part`, with the name, the
+# statement and its line: the last one in the text comes first. `loop` holds what is read
 # where the loop around `x` ends and where its next round begins.
 function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Module, line, layered::Bool, loop=nothing)
     before(y, after, at=line) = _kr_live!(found,y,after,names,caller,at,layered,loop)
@@ -6219,7 +6386,8 @@ function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Modu
         renews && _kr_late!(found,setdiff(live,assigned),x,line)
         unread, lost = setdiff(assigned,after), setdiff(entered,after)
         isempty(lost) || push!(found,(:part,first(sort!(collect(lost))),x,line))
-        isempty(unread) || push!(found,(:name,first(sort!(collect(unread))),x,line))
+        # `x .= v` and `x .+= v` write into the array that `x` has, and give the name no other.
+        isempty(unread) || push!(found,(_is_dotted_write(x) ? :part : :name,first(sort!(collect(unread))),x,line))
         setdiff!(after,assigned)
         # The value of a name that nothing reads: what it is computed from is not read for that name's own sake.
         # An update that computes it may keep what it is told, so there each read counts.
@@ -6268,8 +6436,9 @@ end
 # is never so for a name that is private to the update (`private`), as each is that a free update assigns: there the
 # value is a copy, and a record that a caller holds is refused before the body is built (`_kernel_expanded`). A record
 # that the call itself made is not refused there, and the name stands for it (`_free_takes_made`).
+# Nor for the copy of a caller's named tuple that the update has because the line gives the name another value (`_hold_given!`).
 function _kernel_told_record(s, name::Symbol, private::Bool)
-    private && return false
+    (private || get(s.source.build.frame.mine, name, false)) && return false
     given = get(s.arguments,name,nothing)
     given isa Symbol || return given isa Union{NamedTuple,Tuple,_KernelBank}
     !isnothing(_whole_type(s.source,given; spare=true))
@@ -6291,11 +6460,14 @@ function _kernel_unread(s, private::Bool, update::Symbol, name::Symbol, @nospeci
     end
     throw(ArgumentError(said()))
 end
-# The same for a write into an entry of an argument and for a copy onto it.
+# The same for a write into an entry of an argument, for a dotted one into the whole of it and for a copy onto it.
 function _kernel_lost(s, private::Bool, update::Symbol, name::Symbol, @nospecialize(statement), line::LineNumberNode)
     slot = get(s.arguments,name,nothing)
     slot isa Symbol && slot !== :self && !_kernel_told_record(s,name,private) || return
-    instead = Meta.isexpr(statement,:call) ? "$(first(statement.args))(s.$name, ...)" : "s.$name[...] = ..."
+    # The caller's array has the write.
+    name in s.source.build.frame.arrays && return
+    instead = Meta.isexpr(statement,:call) ? "$(first(statement.args))(s.$name, ...)" :
+        "s.$name$(_is_dotted_write(statement) ? "" : "[...]") $(statement.head) ..."
     # A value that no equation gives an example of can be a named tuple, as the result of a function of `bindings`. With
     # `hints` that say its fields the call would write them.
     unsure = !isnothing(s.source.layouts) && Meta.isexpr(statement,:call) && _nothing_says(s.source,slot)
@@ -6791,7 +6963,7 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
     read_first = _kr_read_first(body,[pos;kw],returns,defaults)
     env, writes = gensym.((:scope,:writes))
     locals = Symbol[]
-    _kernel_locals!(locals, body)
+    _kernel_locals!(locals, body; fills=false)
     # A method with `!` keeps its explicit locals and the temporaries of the lowering private. A method
     # without `!` owns every name it assigns, as a free routine does (`_kr_owns`).
     open = (own || !isempty(declared)) ? _kr_check_own(name, body, [pos;kw], added, returns, line, own, declared) :

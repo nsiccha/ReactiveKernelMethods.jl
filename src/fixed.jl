@@ -213,7 +213,8 @@ end
     fixed_dense_method(; value_and_gradient=nothing, prototype, logdensity=nothing, ad_backend=nothing,
                        randomness=warmuphmc_randomness(), observers=(), inputs=(;))
 
-Run one BlackJAX-rule NUTS leaf per evaluation. Each chain finishes the
+Run one BlackJAX-rule NUTS leaf per evaluation. A log density of `+Inf` counts as
+`-Inf`, which is not so in BlackJAX ([`reactive_nuts_method`](@ref)). Each chain finishes the
 Stan windows and continues step-size adaptation until the fit can freeze
 its mean inverse mass and minimum averaged step. All chains contribute.
 `value_and_gradient` is a function or a kernel, as for [`warmuphmc_method`](@ref).
@@ -303,9 +304,9 @@ function fixed_dense_state(method, prototype; key, sampling_key, position=protot
     T = eltype(prototype.position)
     position, step_size, inverse_mass = T.(position), T(step_size), T.(inverse_mass)
     size(position) == size(prototype.position) && all(isfinite, position) &&
-        isfinite(step_size) && step_size > 0 && size(inverse_mass) == size(prototype.inverse_mass) &&
-        LinearAlgebra.issymmetric(inverse_mass) && LinearAlgebra.isposdef(inverse_mass) ||
+        isfinite(step_size) && step_size > 0 && size(inverse_mass) == size(prototype.inverse_mass) ||
         throw(ArgumentError("invalid dense chain start"))
+    _check_inverse_mass(inverse_mass)
     _whmc_check_inputs(method, prototype)
     _whmc_start(method, merge(_whmc_workspace(method), _whmc_added(method, prototype),
         (; chain_key=_whmc_root_key(prototype.chain_key, key),

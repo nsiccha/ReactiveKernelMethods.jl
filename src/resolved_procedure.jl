@@ -204,12 +204,36 @@ end
 
 # --- callees ------------------------------------------------------------------------
 
+# Whether `prepared` is a `PreparedKernel` whose input and output ports match
+# `have` and `want` in order, so `KernelCallee` can reuse it without preparing
+# the cut again.
+Base.@nospecializeinfer function _same_port_names(@nospecialize(values::Tuple), names::Vector{Symbol})
+    nfields(values) == length(names) || return false
+    for i in eachindex(names)
+        (getfield(values, i)::ReactiveKernels.Value).name === names[i] || return false
+    end
+    true
+end
+function _same_port_names(values::Vector, names::Vector{Symbol})
+    length(values) == length(names) || return false
+    for i in eachindex(names)
+        (values[i]::ReactiveKernels.Value).name === names[i] || return false
+    end
+    true
+end
+_same_port_names(@nospecialize(values), names::Vector{Symbol}) = false
+
+Base.@nospecializeinfer function _prepared_matches(@nospecialize(prepared), have::Vector{Symbol}, want::Vector{Symbol})
+    prepared isa ReactiveKernels.PreparedKernel || return false
+    _same_port_names(ReactiveKernels.inputs(prepared), have) &&
+        _same_port_names(ReactiveKernels.outputs(prepared), want)
+end
+
 # A kernel of the method is the cut of its specification from its HAVE names to
-# its WANT names. ReactiveKernels prepares that cut and infers the types of its
-# results, which costs as much as preparing the kernel did. So a kernel is made
-# a callee once and keeps it (`PureKernel.callee`): every later procedure that
-# calls the kernel takes the callee it has, whichever entry builds the
-# procedure. Its name is its WANT names.
+# its WANT names. Passing `k.prepared` to `KernelCallee` reuses the kernel that
+# `PureKernel` already prepared instead of preparing that cut again; caching the
+# resulting callee in `PureKernel.callee` preserves callee identity across
+# procedures and avoids repeated cut extraction.
 #
 # These functions handle a kernel of every type a method has. As the builders
 # in bindings.jl, they take one as `@nospecialize`, let no closure capture it
@@ -220,7 +244,10 @@ Base.@nospecializeinfer function _kernel_callee(@nospecialize(k::PureKernel), @n
     slot = getfield(k, :callee)
     kept = @atomic slot.callee
     kept === nothing || return kept::Procedures.Callee
-    callee = ReactiveKernels.KernelCallee(spec; have=Tuple(have), want=Tuple(want))::Procedures.Callee
+    prepared = getfield(k, :prepared)
+    reused = _prepared_matches(prepared, have, want) ? prepared : nothing
+    callee = ReactiveKernels.KernelCallee(spec; have=Tuple(have), want=Tuple(want),
+        prepared=reused)::Procedures.Callee
     @atomic slot.callee = callee
     callee
 end
@@ -627,7 +654,9 @@ _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedWhile) = push!(out,
 #   - a number that has a range (`_EntryRange`): two comparisons, and a failed
 #     one is an `ArgumentError`;
 #   - a field that `constants` fixed (`_EntryFixed`): one comparison of a
-#     number, and a failed one is an `ArgumentError`.
+#     number, and a failed one is an `ArgumentError`;
+#   - the room of an array whose length is an entry (`_EntryRoom`): one
+#     comparison with its size, for a program that takes both.
 # A condition names an entry, and the conditions are those of everything the
 # method was built from. A program that does not take that entry as an input
 # cannot test it and is refused (`_entry_index`), also where this method reads
@@ -708,6 +737,22 @@ function _procedure_condition!(out, b::_ProcedureBuilder, program::ResolvedMetho
     end
     out
 end
+function _procedure_condition!(out, b::_ProcedureBuilder, program::ResolvedMethod, c::_EntryRoom)
+    needed, _ = _procedure_entry_value!(out, b, program, c, c.value, T -> T <: Integer)
+    array, T = _procedure_entry_value!(out, b, program, c, _EntryPath(c.array, (), ()), E -> _array_rank(E)::Int >= 1)
+    if c.base != 0
+        # A power past the integers is refused before it is computed, and a number below 0 counts one entry as 0 does.
+        literal(n) = _procedure_size!(out, b, program, c, n)
+        _procedure_check!(out, b, c, :(<=), needed, literal(_most_for(typemax(Int), c.base)))
+        for (op, left) in (:max => 0, :^ => c.base)
+            name = _procedure_fresh!(b, :entries_needed)
+            push!(out, Procedures.Call(name, _own_callee(:extent, op), Symbol[literal(left), needed]))
+            needed = name
+        end
+    end
+    _procedure_check!(out, b, c, :(<=), needed, _procedure_axis!(out, b, array, T, 1))
+    out
+end
 function _procedure_condition!(out, b::_ProcedureBuilder, program::ResolvedMethod, c::Union{_EntryType,_EntryKind})
     _entry_index(program, c.value.name)
     _entry_holds(c, n -> b.prototypes[n]) || throw(_entry_error(c)(_entry_message(c)))
@@ -727,7 +772,7 @@ function _procedure_condition!(out, b::_ProcedureBuilder, program::ResolvedMetho
 end
 function _procedure_conditions(b::_ProcedureBuilder, program::ResolvedMethod)
     out = Procedures.Step[]
-    foreach(c -> _procedure_condition!(out, b, program, c), program.graph.conditions)
+    foreach(c -> _procedure_condition!(out, b, program, c), _conditions_at_entry(program.graph, program.inputs))
     out
 end
 
@@ -803,9 +848,10 @@ its word characters, and numbered where that is a name already. Pass and read
 such a value under `names[n]` wherever a target goes by name: a kernel's
 ports, the fields of a C record, the keys of a result.
 
-A kernel of the method is a `ReactiveKernels.KernelCallee`, and ReactiveKernels
-finds the types of its results. The callee is made at the kernel's first use
-and kept with the kernel, so a second procedure that calls it prepares nothing.
+A kernel of the method is a `ReactiveKernels.KernelCallee` backed by the
+kernel's already-prepared `PreparedKernel`, and ReactiveKernels finds the types
+of its results. The callee is made at the kernel's first use and kept with the
+kernel, so later procedures reuse it.
 A `MappedKernel` is a `Procedures.Mapped` callee. A black box named in
 `bindings` is the `PureKernel` given there. Every other black box stays an open
 call under its binding name, a `Procedures.External`, however many there are:
@@ -837,8 +883,8 @@ which is an `Int`.
 
 A reserved array takes its sizes from a value of the same layout or from
 its declared axes. A reserve keeps a record whole. The ReactiveKernels
-0.2.531 interpreter accepts a record without sizes. ReactiveKernelsJAX
-0.1.69 needs an available matching value (`like`) for a record with array
+0.2.538 interpreter accepts a record without sizes. ReactiveKernelsJAX
+0.1.73 needs an available matching value (`like`) for a record with array
 fields carried by a loop. ReactiveKernels accepts Cholesky inputs and
 rejects a reserve of a Cholesky factor.
 

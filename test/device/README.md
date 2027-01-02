@@ -75,7 +75,7 @@ Resolve `test/device` with ReactiveKernelMethods from this checkout, using the
 repository's standard resolver. The project's `[sources]` table pins Enzyme,
 MutatingFunctions, ReactiveKernels with its two back ends, and Treebars at the
 commits that `test/Project.toml` and the package name. Like the package, it
-requires ReactiveKernels 0.2.531 or later in the 0.2 series. `launch!` takes a backend from 0.2.289 on. From 0.2.322 on, an error
+requires ReactiveKernels 0.2.538 or later in the 0.2 series. `launch!` takes a backend from 0.2.289 on. From 0.2.322 on, an error
 that a chain throws on a backend ends that chain alone, and a function that is
 only for a `Vector` runs on ordinary arrays. From 0.2.354 on, a gradient that
 ReactiveKernels derives is taken inside the kernel. `prepare_device.jl` tests all three.
