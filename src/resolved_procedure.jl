@@ -619,12 +619,13 @@ function _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedRepeat)
     push!(out, Procedures.Repeat(count, _procedure_steps(b, node.body);
         index=_procedure_name(b, node.index), carried=_procedure_hint(b, node.carried)))
 end
-# The form's `peeled_repeat` takes a first round, so a round that every trip
-# runs (`_rounds_alike`) is written twice here.
+# A first round that is the code of the later ones (`_rounds_alike`) is a round
+# of the loop. `peeled_repeat` then makes a loop that runs at least once, so
+# `finish` can read what only a round assigns.
 function _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedPeelRepeat)
     count = _procedure_count!(out, b, node.count)
     append!(out, Procedures.peeled_repeat(count; index=_procedure_name(b, node.index),
-        first=_procedure_steps(b, node.first), body=_procedure_steps(b, node.body),
+        first=_rounds_alike(node) ? nothing : _procedure_steps(b, node.first), body=_procedure_steps(b, node.body),
         finish=_procedure_steps(b, node.finish), empty=_procedure_steps(b, node.empty),
         captured=_procedure_fresh!(b, Symbol(count, :_captured)),
         positive=_procedure_fresh!(b, Symbol(count, :_positive)),

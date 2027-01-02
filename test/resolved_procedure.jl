@@ -6,6 +6,7 @@ module ResolvedProcedureTests
 # builds from the form must give its results.
 using Test
 using Libdl
+using LinearAlgebra
 using ReactiveKernelMethods
 using ReactiveKernelsCpp
 using ReactiveKernelMethods: @kernel, PureKernel, BlackBoxKernel, NativeBinding, MappedKernel, MethodGraph,
@@ -112,6 +113,12 @@ end
     k = length(col)
 end
 
+# A target of HMC.
+@kernel form_gaussian(position, control) = begin
+    logdensity = -dot(position, control .* position) / 2
+    gradient = -(control .* position)
+end
+
 pure(spec, have; want=:result) = PureKernel(spec; have, want)
 seq(xs...) = RKM.ResolvedSequence(xs...)
 call(outputs, kernel, inputs) = RKM.ResolvedCall(outputs, kernel, inputs)
@@ -171,6 +178,32 @@ function by_cpp(source::AbstractString, name::Symbol, x::Float64)
     end
 end
 
+# The calls that the text of a procedure holds, by the names of what they call.
+called(block) = reduce(vcat, ([s isa Procedures.Call ? [Procedures.callee_name(s.callee)] : Symbol[];
+    map(called, Procedures.blocks(s))...] for s in block); init=Symbol[])
+
+# The steps of a sampler printed as C++, called from a C program.
+module StepsInC
+using ReactiveKernelMethods: cpp_source, cpp_header
+include("portable_c_host.jl")
+# Whether each call of `s` on the values `given[k]`, by name, gives the results `wanted[k]`.
+function gives(s, given, wanted)
+    decl, body = String[], IOBuffer()
+    for (k, want) in enumerate(wanted)
+        println(body, "static void case_$k(void) {\n  stepped_inputs in = {0};\n  stepped_outputs out = {0};")
+        assign!(body, decl, "in", given[k])
+        buffers!(body, decl, "out.rk_result", want)
+        println(body, "  int status = stepped(&in, &out);\n  printf(\"case $k status %d\\n\", status);")
+        emit_print(body, "$k out", "out.rk_result", want)
+        println(body, "}")
+    end
+    host = host_program(decl, String(take!(body)), ["case_$k" for k in eachindex(wanted)])
+    lines = output_lines(compile_and_run(cpp_source(s; name=:stepped), cpp_header(s; name=:stepped), host))
+    [lines[("case", "$k")] == "status 0" && all(n -> parity(lines, k, "out.$n", want[n]), keys(want))
+        for (k, want) in enumerate(wanted)]
+end
+end
+
 const ADD = pure(form_add, (:x, :delta))
 const UNDER = pure(form_under, (:x, :limit))
 const PAIR = pure(form_pair, (:x, :y))
@@ -216,6 +249,58 @@ const SHIFT = pure(form_shift, (:x, :delta))
     @test length(added) == 2 && all(plain, added)
     for count in 0:4
         @test agrees(p, proto, 0.0, 0.5, count)
+    end
+end
+
+@testset "a round that is the same code every time stands once" begin
+    # A round makes `last`, which has no value before the loop, and `finish`
+    # reads it. The round also writes the count, which is read once.
+    g = graph(:x, :delta, :count, :i, :last)
+    round() = seq(call((:last,), ADD, (:x, :delta)), call((:x,), ADD, (:last, :delta)), RKM.ResolvedConst(:count, 0))
+    function looped(first_round)
+        loop = RKM.ResolvedPeelRepeat(:count, :i, first_round, round(), (:x, :i, :last, :count),
+            seq(RKM.ResolvedConst(:x, -1.0)), seq(call((:x,), PAIR, (:x, :last))), (:x, :i, :count))
+        RKM.ResolvedMethod(g, (:x, :delta, :count, :i), (:x, :i, :count), seq(loop))
+    end
+    proto = example(x=0.0, delta=0.5, count=3, i=-5)
+    # The second has one instruction more in its first round, which changes no value.
+    for (first_round, n_calls) in ((round(), 3), (seq(RKM.ResolvedConst(:count, 0), round().instructions...), 5))
+        p = looped(first_round)
+        lowered = resolved_procedure(p, proto)
+        @test length(called(lowered.procedure.body)) == n_calls
+        for count in 0:4
+            @test agrees(p, proto, 1.0, 0.5, count, -5)
+        end
+        @test_throws ArgumentError Procedures.interpret(lowered.procedure, 1.0, 0.5, -1, -5)
+    end
+end
+
+@testset "a step of HMC has its target at one place" begin
+    position, momentum, control = [0.25, -0.5], [0.5, 0.375], [1.0, 2.0]
+    evaluations = Ref(0)
+    gaussian(q, c) = (-dot(q, c .* q) / 2, -(c .* q))
+    counted(q, c) = (evaluations[] += 1; gaussian(q, c))
+    hmc(target; options...) = hamiltonian_monte_carlo(target; position, momentum, control, uniform=0.2,
+        step_size=0.125, n_steps=3, options...)
+    cached = gaussian(position, control)
+    # Without the cached pair, a step evaluates the target once before its loop.
+    for (options, n_places) in (((; cached), 1), ((;), 2))
+        s = hmc(counted; options...)
+        lowered = resolved_procedure(s)
+        @test count(==(:value_and_gradient), called(lowered.procedure.body)) == n_places
+        closed = hmc(PureKernel(form_gaussian; have=(:position, :control), want=(:logdensity, :gradient)); options...)
+        given = [merge(closed.inputs, (; n_steps)) for n_steps in (0, 1, 2, 5)]
+        wanted = map(given) do values
+            arguments = map(n -> values[n], s.program.inputs)
+            evaluations[] = 0
+            want = run_resolved(s.program, arguments...)
+            n_evaluations, evaluations[] = evaluations[], 0
+            @test n_evaluations == values.n_steps + n_places - 1
+            @test isequal(by_form(lowered, arguments...; externals=(; value_and_gradient=counted)), want)
+            @test evaluations[] == n_evaluations
+            NamedTuple{Tuple(lowered.procedure.output_names)}(want)
+        end
+        @test all(StepsInC.gives(closed, [NamedTuple{closed.program.inputs}(v) for v in given], wanted))
     end
 end
 

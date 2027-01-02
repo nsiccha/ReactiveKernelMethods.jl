@@ -43,6 +43,17 @@ this file. An entry that breaks something a dependant relies on says
   and does not load it where warnings are errors, as with `python -W error`. Print
   a module again if you have one from an earlier version.
 
+### Emitted C++, C and WebAssembly hold the round of a counted loop once
+
+- A counted loop with two exits had its first round apart in the structured
+  form of a method, as a second copy of the round, also where that copy was
+  the same code. `resolved_procedure` now has the round once, and so do
+  `resolved_kernel`, `cpp_source` and everything built from them. A step of
+  the documented HMC sampler calls its target at one place there where it
+  called it at two, as the printed program and compiled Julia do since 0.1.97.
+- The rounds that run are the same, so the values and the number of target
+  evaluations are too. A first round that is other code still stands apart.
+
 ## 0.1.108
 
 ### ReactiveKernels 0.2.538
