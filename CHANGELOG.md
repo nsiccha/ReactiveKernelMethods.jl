@@ -9,6 +9,28 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.109
+
+### An argument of a bound call reads a reassigned variable when it runs
+
+- A pure `@kernel` can again call a function of `bindings` with an argument that
+  reads a local variable assigned more than once around the kernel, as in
+  `value = told(c > 0 ? s : -s, s)`. The argument has the value that `c` has when
+  the method runs, as in Julia. 0.1.108 refused such a method when it was built.
+  The name of its own that the refusal asked for, `c_now = c`, still works and
+  fixes the value.
+- The build takes no shape from such a variable. Where it finds none for the
+  argument without it, as for `told(2c, s)`, it refuses and says what to write:
+  an equation of its own, `a = 2c`, and an example of it in `hints`.
+  `resolved_procedure` takes such an equation where the variable has a declared
+  type, as in `local c::Float64 = 2.0`.
+- A variable that has no value yet raises `UndefVarError` in the run that reads
+  it, and the method runs once it has one.
+- `jax_source`, `cpp_source` and `cpp_header` refuse a method with an equation
+  that reads such a variable, and name the variable, since a printed program
+  could only hold the value that it has now.
+- This needs ReactiveKernels 0.2.540 or later.
+
 ## 0.1.108
 
 ### ReactiveKernels 0.2.538

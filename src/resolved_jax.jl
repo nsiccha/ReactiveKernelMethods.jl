@@ -1609,6 +1609,7 @@ function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_
         data=(), position_vectors=(), runtime_checks=:raise, casts=nothing, static=_static_sizes(program.body))
     _jax_checkify(runtime_checks)
     program = _run_guarded(program)     # JAX does not test an `only_saves_work`
+    _refuse_reassigned(program, "the JAX module")
     data = _jax_data_inputs(program, data)
     _check_number_types(program, _Prototypes(prototypes))
     graph = _resolved_storage_graph(program)

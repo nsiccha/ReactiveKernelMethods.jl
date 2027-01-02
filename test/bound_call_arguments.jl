@@ -1,5 +1,5 @@
 using Test, ReactiveKernelMethods
-import ReactiveKernels, ReactiveKernelsJAX
+import ReactiveKernels, ReactiveKernelsCpp, ReactiveKernelsJAX
 
 module BoundCallArguments
 using ReactiveKernelMethods: @kernel
@@ -98,16 +98,16 @@ end
 function boxed_typed()
     local c::Float64 = 2.0
     @kernel state(s, told) = begin
-        value = told(2 * c, s)
+        value = told(c > 0 ? s : -s, s)
     end
     state, v -> (c = v)
 end
 function boxed_before_build()
     c = 2.0
     @kernel state(s, told) = begin
-        value = told(2 * c, s)
+        value = told(c > 0 ? s : -s, s)
     end
-    c = 5.0
+    c = -1.0
     state, v -> (c = v)
 end
 function boxed_plain()
@@ -120,9 +120,32 @@ end
 function boxed_unassigned()
     local c
     @kernel state(s, told) = begin
-        value = told(2 * c, s)
+        value = told(c > 0 ? s : -s, s)
     end
     state, v -> (c = v)
+end
+# The argument with an equation of its own, for which `hints` can have an example. A procedure takes an equation whose
+# result has one concrete type, which this one has through the declared type of the variable.
+function boxed_named()
+    local c::Float64 = 2.0
+    @kernel state(s, told) = begin
+        a = 2 * c
+        value = told(a, s)
+    end
+    state, v -> (c = v)
+end
+# An equation that no result needs reads the variable.
+function boxed_unused()
+    c = 2.0
+    @kernel state(s, told) = begin
+        unused = 2 * c
+        value = told(s, s)
+    end
+    state, v -> (c = v)
+end
+# A kernel in the place of the function that the method is given.
+@kernel told_kernel(a, b) = begin
+    sum = a + b
 end
 function boxed_snapshot_name()
     c = 2.0
@@ -251,29 +274,90 @@ end
 @testset "Reassigned captures around a kernel" begin
     B = BoundCallArguments
     told_fn = (a, b) -> a + b
-    # Cases 1-5 and 7: bound-call arguments reading a boxed local are refused at
-    # build time (before `call_arguments`), naming the variable, the call, and
-    # the `c_now = c` remedy.
-    for mk in (B.boxed_mul, B.boxed_branch, B.boxed_ifelse, B.boxed_typed,
-            B.boxed_before_build, B.boxed_unassigned)
-        state, _ = mk()
+    # An argument of a bound call reads such a variable when the method runs, as the equation does. Each case has the value
+    # of the variable at the build and one after it, and what the argument is then. `calls` counts the calls of `told`.
+    calls = Ref(0)
+    told = (a, b) -> (calls[] += 1; told_fn(a, b))
+    turned(c, s) = c > 0 ? s : -s
+    for (mk, built, later, argument, hints) in (
+            (B.boxed_branch, 2.0, -1.0, turned, (; value=0.0)),
+            (B.boxed_typed, 2.0, -1.0, turned, (; value=0.0)),
+            (B.boxed_before_build, -1.0, 2.0, turned, (; value=0.0)),
+            (B.boxed_named, 2.0, 10.0, (c, s) -> 2c, (; a=0.0, value=0.0)))
+        state, assign! = mk()
+        method = compile_state_transition(state, B.keep_s!, (; s=1.5); bindings=(; told), hints, outputs=(:s,))
+        native = prepare_julia(method)
+        procedure = resolved_procedure(method).procedure
+        routes = (() -> run!(method; s=1.5).s, () -> transition!(native; s=1.5).s,
+            () -> ReactiveKernels.Procedures.interpret(procedure, 1.5; externals=(; told)))
+        for route in routes
+            calls[] = 0
+            @test route() === argument(built, 1.5) + 1.5
+            @test calls[] == 1
+        end
+        for c in (later, built)
+            assign!(c)
+            for route in routes
+                @test route() === argument(c, 1.5) + 1.5
+            end
+        end
+        # A printed program could only hold the value of now, so none is written, and the refusal names the variable.
         err = try
-            compile_state_transition(state, B.keep_s!, (; s=1.0);
-                bindings=(; told=told_fn), hints=(; value=0.0), outputs=(:s,))
+            jax_source(method)
             nothing
         catch e
             e
         end
         @test err isa ArgumentError
-        msg = sprint(showerror, err)
-        @test occursin("`c`", msg)
-        @test occursin("told(", msg)
-        @test occursin("gets more than one value around the kernel", msg)
-        @test occursin("`c_now = c`", msg)
+        @test occursin("reads `c`, which gets more than one value around the kernel", err.msg)
+        @test occursin("the JAX module could only hold the value that it has now", err.msg)
+        @test occursin("`c_now = c`", err.msg)
+    end
+    # A variable without a value stops the run that reads it, and the method runs once it has one.
+    state, assign! = B.boxed_unassigned()
+    method = compile_state_transition(state, B.keep_s!, (; s=1.5);
+        bindings=(; told), hints=(; value=0.0), outputs=(:s,))
+    native = prepare_julia(method)
+    @test_throws UndefVarError run!(method; s=1.5)
+    @test_throws UndefVarError transition!(native; s=1.5)
+    assign!(-3.0)
+    @test run!(method; s=1.5) == transition!(native; s=1.5) == (; s=0.0)
+    # Such a variable gives no shape, and `ifelse` has none without that of its condition, where `c > 0 ? s : -s` has the
+    # shape of its arms. An argument has no name for `hints`, so the refusal says how it gets one.
+    for (mk, own) in ((B.boxed_mul, "a = 2c"), (B.boxed_ifelse, "a = ifelse(c > 0, s, -s)"))
+        refusal = try
+            compile_state_transition(first(mk()), B.keep_s!, (; s=1.0);
+                bindings=(; told), hints=(; value=0.0), outputs=(:s,))
+            nothing
+        catch e
+            e
+        end
+        @test refusal isa ArgumentError
+        @test occursin("It reads `c`, which gets more than one value around the kernel", refusal.msg)
+        @test occursin("as in `$own`", refusal.msg)
+        @test occursin("`hints=(; a=0.0)`", refusal.msg)
+        @test occursin("`c_now = c`", refusal.msg)
+    end
+    # An equation that no result needs stops no printer.
+    unused = compile_state_transition(first(B.boxed_unused()), B.keep_s!, (; s=1.5);
+        bindings=(; told), hints=(; value=0.0), outputs=(:s,))
+    @test occursin("def transition", jax_source(unused))
+    # C++ takes a kernel in the place of `told`.
+    portable = compile_state_transition(first(B.boxed_branch()), B.keep_s!, (; s=1.5);
+        bindings=(; told=B.told_kernel), outputs=(:s,))
+    for emit in (cpp_source, cpp_header)
+        err = try
+            emit(portable)
+            nothing
+        catch e
+            e
+        end
+        @test err isa ArgumentError
+        @test occursin("reads `c`, which gets more than one value around the kernel", err.msg)
+        @test occursin("the C++ function could only hold", err.msg)
     end
 
-    # Case 6: a plain equation without a bound call still builds with `hints`
-    # and reads the live boxed variable when the method runs.
+    # A plain equation without a bound call does the same.
     plain_state, set_c! = B.boxed_plain()
     plain = compile_state_transition(plain_state, B.keep_s!, (; s=1.0);
         hints=(; value=0.0), outputs=(:s,))

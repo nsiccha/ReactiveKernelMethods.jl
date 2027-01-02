@@ -85,6 +85,32 @@ _proven_layout(@nospecialize(x)) = x isa _AxesLayout ? all(!isnothing, x.axes) :
     x isa _CholeskyLayout ? _proven_layout(x.factors) :
     x isa Union{Tuple,NamedTuple} ? all(_proven_layout, x) : x isa Type
 
+# A printed program cannot read a local variable that the code around a kernel assigns again. Julia reads it at each run
+# (`reassigned` of `recipe_source`), and `printed` could only hold the value of now. ReactiveKernels refuses such a kernel
+# too, and its words tell of a `Core.Box`. Only the equations count that the kernel runs for its results.
+function _refuse_reassigned(program, printed::String)
+    _each_instruction(program.body) do x
+        x isa _ResolvedCalling || return
+        kernel = _resolved_call(program.graph, x).kernel
+        kernel isa MappedKernel && (kernel = kernel.kernel)
+        kernel isa PureKernel && !isnothing(_reassigned_in(getfield(kernel, :spec))) || return
+        found = _reassigned_in(ReactiveKernels.plan(getfield(kernel, :spec); have=getfield(kernel, :have),
+            want=_name_tuple(getfield(kernel, :want))))
+        isnothing(found) && return
+        name, text = found
+        throw(ArgumentError("`$text` reads `$name`, which gets more than one value around the kernel. Julia reads it when the " *
+            "method runs, and $printed could only hold the value that it has now. Give that value a name of its own before the " *
+            "kernel, as in `$(name)_now = $name`, or make it an input of the kernel"))
+    end
+end
+function _reassigned_in(@nospecialize(equations))
+    for entry in ReactiveKernels.recipe_inventory(equations)
+        src = ReactiveKernels.recipe_source(entry.recipe)
+        isnothing(src) || isempty(src.reassigned) || return first(src.reassigned), _text_said(src.body)
+    end
+    nothing
+end
+
 struct ResolvedIf <: ResolvedInstruction
     condition::Symbol
     yes::ResolvedSequence

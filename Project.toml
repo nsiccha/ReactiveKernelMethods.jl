@@ -67,9 +67,11 @@ PythonCall = "0.9.37"
 # triangular, tridiagonal, sparse or static array, before 0.2.531 a
 # prepared Procedure copying a tuple holding one array twice for a writing
 # helper, and before 0.2.538 a prepared helper that is given the exponent -1
-# of an integer as an argument. `prepare_device` passes `to` on to
+# of an integer as an argument. Before 0.2.540 an argument of a bound call kept
+# the value that a reassigned variable had at the build
+# (test/bound_call_arguments.jl). `prepare_device` passes `to` on to
 # `storage_needed` and `storage_bound`, which take it from 0.2.533 on.
-ReactiveKernels = "0.2.538"
+ReactiveKernels = "0.2.540"
 # The portable NUTS stream checks call a helper that always throws on the
 # invalid branch. Earlier C++ printers could inspect its nonexistent result.
 # Before 0.1.36, `===` and `!==` on a `Symbol` held in C++ against a literal
