@@ -1855,6 +1855,29 @@ bundle = ExportBundle("my-fixed-export", kind="fixed_dense", chains=4,
 ledger = run_fits(bundle, jobs, "dense-output", batch_size=2, lanes=6, segment_draws=100)
 ```
 
+To check an export against a saved fit before loading any generated Python,
+compare the SHA-256 digests by filename.
+
+```python
+from rkm_bundle import export_sources
+from rkm_fits import fit_ledger
+
+saved = fit_ledger("fit-output")["identity"]["bundle"]["sources"]
+if export_sources("my-export", kind="warmuphmc") != saved:
+    raise ValueError("The export differs from the one used for these fits")
+```
+
+Use `kind="fixed_dense"` for dense fits, including older exports without a
+recorded kind. A different kind raises `ValueError`. Both kinds hash
+`model.py`, `method.py` and `export.json`. WarmupHMC also hashes
+`centering.py` whenever `indices` is nonempty, even with fixed centring,
+and every file listed in `pathfinder`, even with `init="start"`. Missing
+files raise `FileNotFoundError`. Unlisted files do not count.
+
+This checks only the export. Replica exchange records additional sources.
+Exact resume also checks the inputs, settings, batching and runtime files,
+including `rkm_bundle.py`. Keep the original runtime for interrupted fits.
+
 To release a GPU allocation before computing chain agreement, split the run
 between two jobs that share the output directory (RKM 0.1.24).
 

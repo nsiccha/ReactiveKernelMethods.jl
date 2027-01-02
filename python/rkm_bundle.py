@@ -29,15 +29,47 @@ class FitJob:
     parent: dict | None = None
 
 
+def _export_metadata(directory, kind):
+    if kind not in ("warmuphmc", "fixed_dense"):
+        raise ValueError(f'unknown export kind {kind!r}. Choose "warmuphmc" or "fixed_dense"')
+    metadata = json.loads((directory / "export.json").read_text())
+    # Exports written before the kind was recorded are dense.
+    actual = metadata.get("kind")
+    if kind == "warmuphmc" and actual != kind:
+        raise ValueError("the export is not a warmuphmc method")
+    if kind == "fixed_dense" and actual not in (None, kind):
+        raise ValueError("exported method kind differs from requested kind")
+    return metadata
+
+
+def _source_digests(directory, metadata):
+    names = ["model.py", "method.py", "export.json"]
+    if metadata.get("kind") == "warmuphmc":
+        if metadata.get("indices"):
+            names.append("centering.py")
+        names.extend(metadata.get("pathfinder", {}))
+    return {name: file_digest(directory / name) for name in names}
+
+
+def export_sources(directory, *, kind):
+    """Return filename-to-SHA-256 digests without importing generated modules.
+
+    Choose "warmuphmc" or "fixed_dense" to match the export. Compare with
+    fit_ledger(output)["identity"]["bundle"]["sources"] for that kind of fit.
+    Replica exchange records additional files. Loading still checks the model
+    and sampler, and exact resume also checks the runtime and run settings.
+    """
+    directory = Path(directory)
+    return _source_digests(directory, _export_metadata(directory, kind))
+
+
 class _ExportedModel:
     """Shared host-side loading and data contract for exported model bundles."""
 
-    def _read_export(self, directory, kinds, mismatch):
+    def _read_export(self, directory, kind):
         """Read export.json: the method kind, coordinate names and precision."""
         self.directory = Path(directory)
-        self.metadata = json.loads((self.directory / "export.json").read_text())
-        if self.metadata.get("kind") not in kinds:
-            raise ValueError(mismatch)
+        self.metadata = _export_metadata(self.directory, kind)
         self.coordinates = tuple(self.metadata["names"])
         if not self.coordinates or len(set(self.coordinates)) != len(self.coordinates):
             raise ValueError("coordinate names must be nonempty and unique")
@@ -48,10 +80,7 @@ class _ExportedModel:
             raise ValueError("enable jax_enable_x64 before loading a float64 export")
 
     def _load_sources(self, centering):
-        names = ["model.py", "method.py", "export.json"]
-        if centering:
-            names.append("centering.py")
-        self.sources = {name: file_digest(self.directory / name) for name in names}
+        self.sources = _source_digests(self.directory, self.metadata)
         self.model = load_module(self.directory / "model.py")
         self.module = load_module(self.directory / "method.py")
         self.target_name = self._target_name()
@@ -147,8 +176,7 @@ class ExportBundle(_ExportedModel):
             raise ValueError("invalid fit settings")
         if not 0 < target_acceptance < 1 or not 1 <= max_tree_depth <= (62 if jax.config.jax_enable_x64 else 30):
             raise ValueError("invalid NUTS settings")
-        # Exports written before the kind was recorded are dense.
-        self._read_export(directory, (None, kind), "exported method kind differs from requested kind")
+        self._read_export(directory, kind)
         chains, draws, warmup, max_tree_depth = map(int, counts[:4])
         target_acceptance = float(self.dtype.type(target_acceptance))
         if not 0 < target_acceptance < 1:
@@ -274,7 +302,7 @@ class WarmupHMCBundle(_ExportedModel):
                     or pathfinder_paths < 1):
                 raise ValueError("pathfinder_paths must be a positive integer")
             pathfinder_paths = int(pathfinder_paths)
-        self._read_export(directory, (self.kind,), "the export is not a warmuphmc method")
+        self._read_export(directory, self.kind)
         self.chains = chains
         self.min_completed = max(1, chains - 1) if min_completed is None else min_completed
         if not 1 <= self.min_completed <= chains:
@@ -312,7 +340,6 @@ class WarmupHMCBundle(_ExportedModel):
         self._load_sources(self.n_cells > 0)
         self.start_modules = {}
         for name in self.start_specs:
-            self.sources[name] = file_digest(self.directory / name)
             self.start_modules[name] = load_module(self.directory / name)
             self.checks.require(self.start_modules[name], name)
             if self.factor != ("pf_active" in self.start_modules[name].OUTPUTS):

@@ -9,6 +9,14 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.107
+
+- `rkm_bundle.export_sources(directory, *, kind)` returns the export file
+  digests recorded by WarmupHMC and fixed dense fits without importing
+  generated Python. See [Shared fit orchestration](README.md#shared-fit-orchestration).
+  To resume an interrupted fit, keep its original runtime. The restart
+  identity includes `rkm_bundle.py`, which changed in this version.
+
 ## 0.1.106
 
 ### ReactiveKernels 0.2.531
