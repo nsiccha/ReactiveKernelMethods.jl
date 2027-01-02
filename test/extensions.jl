@@ -473,6 +473,38 @@ end
     end
 end
 
+# Two sums of the positions in an array of the observer's own, which an accumulator writes into through its argument. The
+# second accumulator also reads the array there. Earlier versions refused both. An accumulator as the second one that is
+# called at the start of each tree alone, as for `started` here, was built, and left the field at zero without a word.
+@kernel adds_into(n) = begin
+    add!(r, x) = begin
+        r .= r .+ x
+        n += 1
+    end
+end
+@kernel adds_into_and_reads(n, newest) = begin
+    add!(r, x) = begin
+        r .+= x
+        newest = sum(r)
+        n += 1
+    end
+end
+@kernel sums_through_arguments() = begin
+    adds = adds_into(n_added)
+    reads = adds_into_and_reads(n_read, newest)
+    starts = adds_into_and_reads(n_started, at_start)
+    observe_initial!(; z) = begin
+        n_added, n_read, n_started, newest, at_start = 0, 0, 0, 0.0, 0.0
+        by_line, added, added_and_read, started = zero(z.position), zero(z.position), zero(z.position), zero(z.position)
+        add!(starts, started, z.position)
+    end
+    observe_leaf!(; z) = begin
+        by_line = by_line .+ z.position
+        add!(adds, added, z.position)
+        add!(reads, added_and_read, z.position)
+    end
+end
+
 # `leaf_count` without its start: the observer updates a field that its text never starts.
 @kernel counts_unstarted() = begin
     observe_leaf!() = begin
@@ -558,8 +590,8 @@ const WATCHED = (:worst, :visited, :energies)
         states = R.kernel_method(R._nuts_source(Float64, :diagonal, record), R._nuts_states(rule), :step!;
             bindings=R._nuts_bindings(Float64, rule, :diagonal, nuts.target, nuts_randomness()),
             constants=standard_constants(rule; record), phases=(; z=R.euclidean_phasepoint))
-        # The public NUTS builder adds this entry condition after assembling the states.
-        push!(states.graph.conditions, R._EntryRange(R._EntryPath(:max_depth, (), ()), R._NUTS_DEPTHS))
+        # The public NUTS builder puts this entry condition ahead of those that the states bring with them.
+        pushfirst!(states.graph.conditions, R._EntryRange(R._EntryPath(:max_depth, (), ()), R._NUTS_DEPTHS))
         text(m) = program_text(resolve_method(m; valid=nuts_inputs(m), outputs=nuts_outputs(m)))
         @test method_text(method) == method_text(states)
         @test text(method) == text(states)
@@ -603,6 +635,15 @@ end
     @test length(energies) == 1 << EXT_ARGS.max_depth
     @test energies[1] == read!(b, :energy0)
     @test energies[1:n + 1] ≈ read!(b, :energy0) .- errors[1:n + 1]
+
+    # An accumulator that writes into the array that it is told writes the observer's field.
+    told = reactive_nuts_method(; value_and_gradient=target, observers=(sums_through_arguments,))
+    summed = reactive_nuts_state(told; EXT_ARGS...)
+    run!(summed, told)
+    by_line = read!(summed, :by_line)
+    @test !iszero(by_line) && read!(summed, :added) == read!(summed, :added_and_read) == by_line
+    @test read!(summed, :n_added) == read!(summed, :n_read) == n && read!(summed, :newest) == sum(by_line)
+    @test read!(summed, :started) == EXT_ARGS.position && read!(summed, :at_start) == sum(EXT_ARGS.position)
 
     # An observer's own input is an input of the method.
     counted = reactive_nuts_method(; value_and_gradient=target, record_leaves=true,
@@ -4363,6 +4404,9 @@ end
     fixed_start = (; key=UInt64(5), sampling_key=UInt64(6), position=[0.25, -0.5])
     @test read!(fixed_dense_state(counted, dense; fixed_start...), :limit) === 0.5
     @test read!(fixed_dense_state(counted, merge(dense, (; limit=0.25f0)); fixed_start...), :limit) === 0.25
+    # A start with a metric that is symmetric but for its last digit is refused as that.
+    @test occursin("inverse_mass must be symmetric",
+        refused(() -> fixed_dense_state(counted, dense; fixed_start..., inverse_mass=[1.0 0.5; nextfloat(0.5) 1.0])))
     @test occursin("the prototype has no `warmup`, which is an input of this method",
         refused(() -> fixed_dense_state(counted, Base.structdiff(dense, (; warmup=0)); fixed_start...)))
     # The caller gives no example of a field of the prototype: not of the
@@ -7549,8 +7593,8 @@ end
     # assignment to the name of an argument does when the method runs.
     @test occursin("and a field of the extension's own that the state was given where it is held: one of those which " *
         "the text of `sums_cleared_when_told` assigns", text)
-    @test occursin("An assignment to the name of an argument changes the caller's value where that is a named tuple or a " *
-        "random stream, and the update's copy of any other value. Keep the value in a field of the state's own", text)
+    @test occursin("An assignment to the name of an argument leaves the caller's value as it is, and is refused here too. " *
+        "Keep the value in a field of the state's own", text)
     # The update is handed the state that keeps the value, and assigns a field of it.
     text = refused(() -> build(observers=(sums_cleared_when_handed,)))
     @test occursin("the state `clears_handed`, which an extension holds, writes `sums_delta` in its update `clear!`, which is not its own", text)
@@ -7646,17 +7690,17 @@ end
     build(; kwargs...) = reactive_nuts_method(; value_and_gradient=ext_target(), kwargs...)
 
     # The energy error at a state whose log density is not finite. One doubling from the start makes one such state.
-    # Under `:blackjax` a log density of `Inf` gives the error `Inf`, and the state counts as accepted.
+    # Under every rule a log density that is not finite gives the error `-Inf`, and the state counts as rejected.
     unbounded = BlackBoxKernel(:eval; native=NativeBinding(beyond_start))
-    for (rule, errors) in (:dynamichmc => (-Inf, -Inf, -Inf), :stan => (-Inf, -Inf, -Inf), :blackjax => (-Inf, -Inf, Inf))
+    for rule in (:dynamichmc, :stan, :blackjax)
         method = reactive_nuts_method(; value_and_gradient=unbounded, rule, observers=(last_error,))
-        for (value, error) in zip((NaN, -Inf, Inf), errors)
+        for value in (NaN, -Inf, Inf)
             BEYOND[] = value
             state = reactive_nuts_state(method; EXT_ARGS..., max_depth=1)
             run!(state, method)
             @test read!(state, :n_states) == 1
-            @test read!(state, :last_seen_error) == error
-            @test read!(state, :acceptance_rate) == (error == Inf ? 1.0 : 0.0)
+            @test read!(state, :last_seen_error) == -Inf
+            @test read!(state, :acceptance_rate) == 0.0
         end
     end
     # Over several states the rate is their mean. From the mode of this target a leapfrog step only gains energy,

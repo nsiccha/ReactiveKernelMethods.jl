@@ -23,10 +23,10 @@ Pkg.activate("rkm-env")
 Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
     PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="5f87cfd65561ce9bfdd771f8b9dd75f82fd31457"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="1ef178f038a61459ea5451896fe643df12a20671", subdir="packages/ReactiveKernels"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="8429d13a7abfa21de5f75a1acf63220d4b92d449", subdir="packages/ReactiveKernels"),
     # For native Julia alone, omit both printer packages below.
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="1ef178f038a61459ea5451896fe643df12a20671", subdir="packages/ReactiveKernelsCpp"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="1ef178f038a61459ea5451896fe643df12a20671", subdir="packages/ReactiveKernelsJAX"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="8429d13a7abfa21de5f75a1acf63220d4b92d449", subdir="packages/ReactiveKernelsCpp"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="8429d13a7abfa21de5f75a1acf63220d4b92d449", subdir="packages/ReactiveKernelsJAX"),
     PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
     PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="d0d1b3925d5e7a02f37a364b83ba9ec5a33087e4"),
     PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b"),
@@ -39,7 +39,7 @@ This lists the unregistered transitive dependency OutputSignatures explicitly;
 with the Pkg of Julia 1.12 or older, `Pkg.instantiate()` alone does not
 discover its source from ReactiveKernels.
 Keep both printers at the same commit as ReactiveKernels. This recipe selects
-ReactiveKernels 0.2.531, ReactiveKernelsCpp 0.1.36 and ReactiveKernelsJAX 0.1.69.
+ReactiveKernels 0.2.538, ReactiveKernelsCpp 0.1.39 and ReactiveKernelsJAX 0.1.73.
 Load the printer for the language you want. From 0.1.103, add
 `using ReactiveKernelsJAX` before the first JAX export, including BRM exports
 and GPU fits that generate code. The printer can load before or after
@@ -98,7 +98,7 @@ package paths and keeps it active for later imports in that interpreter.
 
 ## Author a sampler
 
-RKM needs ReactiveKernels 0.2.531 or later in the 0.2 series. The recipe above
+RKM needs ReactiveKernels 0.2.538 or later in the 0.2 series. The recipe above
 names its commit.
 In a pure `@kernel`, define names before use and give each new value its
 own name. When `energy = potential(q)` already defines `energy`, write
@@ -258,19 +258,18 @@ and a method's name says what the method does:
   that it draws from.** It can hold a loop. The names it assigns are its own,
   one set for each call. To reuse the name of a state input or equation,
   declare it with `local`. A plain assignment to such a name is refused
-  because it would leave the state's value unchanged. A name that only
-  methods with `!` give may
-  be the method's own too, and the state's value of it stays. A read of such
-  a name before its first assignment is refused. So is a method that writes a
-  field of the state, an entry of an argument (`v[1] = x`) or a field of a
-  stream (`rng.counter = 0`), also through a routine it calls, and one that
-  assigns the name of an argument that holds a stream or another named tuple:
-  a new value takes a name of its own, as in `mine = (; r..., counter=0)`. It
-  may draw, `noise(rng) = randn(rng)`: `randn(rng)` has no `!` either. A call
-  of such a method that stands alone as a statement and changes nothing, no
-  stream either, is refused: use what it returns, or give the method a name
-  with `!`. So is one that stands alone while the method assigns a name that
-  the state has.
+  because it would leave the state's value unchanged. A name that only methods
+  with `!` give may be the method's own too, and the state's value of it
+  stays. A read of such a name before its first assignment is refused. So is a
+  method that writes a field of the state, an entry of an argument
+  (`v[1] = x`) or a field of a stream (`rng.counter = 0`), also through a
+  routine it calls. It may give an argument another value, as
+  `r = (; r..., counter=0)`, and the caller's stays as it is. It may draw,
+  `noise(rng) = randn(rng)`: `randn(rng)` has no `!` either. A call of such a
+  method that stands alone as a statement and changes nothing, no stream
+  either, is refused: use what it returns, or give the method a name with `!`.
+  So is one that stands alone while the method assigns a name that the state
+  has.
 - A method without `!` can be the entry of `compile_state_transition`. Its
   outputs are what it returns and the values that the state has. A name that
   it assigns and does not return is no output.
@@ -310,19 +309,20 @@ and a method's name says what the method does:
   in the module, also below the text, in `bindings`, or as a method of the
   state. A call of any other name is refused with the update, the statement
   and its line.
-- Where the call gives a plain value, a number or an array, an assignment to
-  the name of the argument changes the update's own copy of what it was told,
-  and not the caller's value. An update that assigns the name and then
-  neither reads it for anything else nor returns it is refused when the
-  method is built, and so is `x[i] = v` or `copy!(x, v)` where the call gives
-  `x` as a plain value. In Julia a write into an array, as `x[i] = v` or
-  `x .= v`, reaches the caller's array too. So where the update does read `x`
-  after such a write, the method is refused if a later line reads the caller's
-  array or the caller gets it back, and also if the update writes into the
-  caller's array by its own name and then reads `x`. To change the caller's
-  value, return the new one (`x = add!(x, y)`), use the caller's name in the
-  update, or hand the update the state and write through a dot (`s.x = ...`,
-  `s.x[i] = ...`). Hand over `copy(x)` where the caller's array is to stay.
+- An argument of an update means what it means in Julia. A write into an array,
+  as `x[i] = v`, `x .= v` or `copy!(x, v)`, reaches the caller's array. An
+  assignment to the name, as `x = 2 .* x` or `x += 1`, gives the name a new
+  value, and the caller's stays as it is. An update that assigns the name and
+  then neither reads it for anything else nor returns it is refused when the
+  method is built.
+- An update works on a copy of the array where it both writes into the array and
+  gives `x` or the caller's name another value, and where an equation of the
+  state gives the array. The method is then refused if a line reads the array
+  under the one name after a write under the other, or if the caller gets it back
+  without the write. Return the new value (`x = add!(x, y)`), use the caller's
+  name in the update, or hand the update the state and write through a dot
+  (`s.x = ...`, `s.x[i] = ...`). Hand over `copy(x)` where the caller's array is
+  to stay.
 - In an update, `z = y` gives `z` a copy of the array, and so does a field of a
   new named tuple, as `a` of `(; a=y)`. In Julia both names are one array. So a
   method is refused when it is built where a line writes into one of the two, as
@@ -353,19 +353,27 @@ and a method's name says what the method does:
   named tuples, as `row = rows[i]`, and in the column or row of a loop, as `q` in
   `for q in eachcol(A)`. Write `copy` there if one of the two is written.
 - A named tuple, a random stream or a state that is handed whole to an update is
-  no copy. `copy!(r, q)` gives the caller's the whole value, `r.counter = 0`
-  writes its field, and a random stream moves with each draw. An assignment to
-  the name of such an argument, as `r = (; r..., counter=0)` or `r = q`, is
-  refused when the method is built: in Julia the caller's value stays as it is
-  there. Write `copy!(r, q)` or assign the fields where the caller's value is to
-  change, and give the new value a name of its own where it is not, as in
-  `moved = (; r..., counter=0)`. What the call itself makes, as in
-  `act!((; low=x))`, has no caller's value behind it, and there the assignment
-  is built. If the update gives the caller's own name another value, as
+  the caller's own. `copy!(r, q)` gives the caller's the whole value,
+  `r.counter = 0` writes its field, and a random stream moves with each draw. An
+  assignment to the name of a named tuple or a stream, as
+  `r = (; r..., counter=0)` or `r = q`, gives the name a new value, and the
+  caller's stays as it is. What the update does to `r` after that line, it does
+  to the new value.
+- An update that writes a field of such an argument, copies onto it or draws from
+  it, and gives the name another value in a later line, is refused when the method
+  is built. So is an assignment to the name of an argument that holds a state.
+  Give the new value a name of its own there, as in `moved = (; r..., counter=0)`.
+- If the update gives the caller's own name another value, as
   `d = (; d..., low=1.0)` in an update that is called as `act!(d)`, its argument
   stays what the call gave, as in Julia. So does `p` in `act!(p; a=p)`, where
   the call itself made the value and a line assigns `a`. An update that also
   writes into one of the two is refused there.
+- Two arguments still follow a later line where Julia's keep the value of the
+  call, and the build gives no error. One holds a state whose name the update
+  gives another state: after `inner = other` in an update that is called as
+  `act!(inner)`, its argument `q` has the `q.u` of `other`. The other is a named
+  tuple with a field that an equation computes: after a write to what the equation
+  reads, `r.a` is the new value. Read the field in a line before.
 - `copy!(to, from)`, `copy!!(to, from)` and `copyto!(to, from)` between two
   named tuples of values take the same fields: with other fields the copy is
   refused when the method is built. Where one of the two is a state, the copy
@@ -641,8 +649,8 @@ step = jax.jit(call, static_argnums=(0,))
 
 In `resolved_procedure`, a reserve can take an array's sizes from its axes
 or from a matching value. A record is reserved as a whole. The
-ReactiveKernels 0.2.531 interpreter accepts a record without sizes.
-For a loop to carry a record with array fields, ReactiveKernelsJAX 0.1.69
+ReactiveKernels 0.2.538 interpreter accepts a record without sizes.
+For a loop to carry a record with array fields, ReactiveKernelsJAX 0.1.73
 needs an available record of the same layout (`like`). ReactiveKernels
 accepts a Cholesky factor as an input and refuses a reserve for one.
 The direct `jax_source(step)` printer can reserve both using the declared axes.
@@ -1854,6 +1862,29 @@ bundle = ExportBundle("my-fixed-export", kind="fixed_dense", chains=4,
                       warmup=1000, draws=1000, segment_evaluations=100)
 ledger = run_fits(bundle, jobs, "dense-output", batch_size=2, lanes=6, segment_draws=100)
 ```
+
+To check an export against a saved fit before loading any generated Python,
+compare the SHA-256 digests by filename.
+
+```python
+from rkm_bundle import export_sources
+from rkm_fits import fit_ledger
+
+saved = fit_ledger("fit-output")["identity"]["bundle"]["sources"]
+if export_sources("my-export", kind="warmuphmc") != saved:
+    raise ValueError("The export differs from the one used for these fits")
+```
+
+Use `kind="fixed_dense"` for dense fits, including older exports without a
+recorded kind. A different kind raises `ValueError`. Both kinds hash
+`model.py`, `method.py` and `export.json`. WarmupHMC also hashes
+`centering.py` whenever `indices` is nonempty, even with fixed centring,
+and every file listed in `pathfinder`, even with `init="start"`. Missing
+files raise `FileNotFoundError`. Unlisted files do not count.
+
+This checks only the export. Replica exchange records additional sources.
+Exact resume also checks the inputs, settings, batching and runtime files,
+including `rkm_bundle.py`. Keep the original runtime for interrupted fits.
 
 To release a GPU allocation before computing chain agreement, split the run
 between two jobs that share the output directory (RKM 0.1.24).

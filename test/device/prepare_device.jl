@@ -59,6 +59,40 @@ const ON_CPU = Launch("the CPU backend", (; backend=CPU()), identity)
 for test in (test_answers, test_derived_gradient, test_streams), l in (PLAIN, ON_CPU)
     test(l)
 end
+# Stands in for the arrays of a card: a type of its own, which `similar` keeps.
+# ReactiveKernels takes the form for a card where `to` gives no `Array`.
+struct CardArray{T,N} <: AbstractArray{T,N}
+    held::Array{T,N}
+end
+Base.size(x::CardArray) = size(x.held)
+Base.IndexStyle(::Type{<:CardArray}) = IndexLinear()
+Base.getindex(x::CardArray, i::Int) = x.held[i]
+Base.setindex!(x::CardArray, v, i::Int) = (x.held[i] = v)
+Base.similar(::CardArray, ::Type{T}, dims::Dims) where {T} = CardArray(Array{T}(undef, dims))
+
+# Not on the CPU backend: without a `to` that names a card, ReactiveKernels gives this
+# method Julia's own arrays, and a backend that compiles the kernel refuses those.
+test_parts_in_a_list(PLAIN)
+
+@testset "the storage is worked out for the device that `to` names" begin
+    on_processor, on_card = gatherer(PLAIN), gatherer(PLAIN; to=CardArray)
+    # The copy of a part of 200 numbers.
+    @test on_card.storage[Float64] >= on_processor.storage[Float64] + 200
+    # Launched as a plain loop, which ordinary arrays for the numbers of the chains choose.
+    chains = stacked([Base.structdiff(c, (; total=0)) for c in GATHERERS])
+    inputs = map(n -> chains[n], gathering().inputs)
+    function launched(device)
+        failures, total = fill(7, CHAINS), fill(NaN, CHAINS)
+        launch!(device.method, failures, (total,), inputs)
+        failures, total
+    end
+    @test launched(on_card) == (zeros(Int, CHAINS), [200.0 * s + 200 + s for s in 1:CHAINS])
+    # With the storage of a processor no chain finds room for the copy.
+    short = gatherer(PLAIN; to=CardArray, storage=on_processor.storage)
+    failures, _ = launched(short)
+    @test all(!=(0), failures)
+    @test occursin("storage ran out", device_failure(short, first(failures)))
+end
 
 @testset "only waiting chains need an answer between kernels on $(l.name)" for l in (PLAIN, ON_CPU)
     program = climb(target())

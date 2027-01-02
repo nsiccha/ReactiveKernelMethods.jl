@@ -132,6 +132,46 @@ without_rounds() = compile_state_transition(tabled, :count!, (; a=1.0, bucket=(;
     @test only(Procedures.interpret(resolved_procedure(s).procedure, (s.inputs[n] for n in s.program.inputs)...)) == 7.0
 end
 
+# The length of an array is an input, `n`, and the state has the array for the number of its example, 3. A call with a larger one
+# is refused before it writes, and the words name both. `bucket` is a record, so the printed C function takes records too.
+@kernel filled(a, bucket, n) = begin
+    rows!() = begin
+        rows = Vector{typeof(a)}(undef, n)
+        for i in 1:n
+            rows[i] = i * bucket.w
+        end
+        for i in 1:n
+            row = rows[i]
+            a += row
+        end
+    end
+    powers!() = begin
+        rows = Vector{typeof(a)}(undef, 2^n)
+        for i in 1:2^n
+            rows[i] = i * bucket.w
+        end
+        row = rows[2^n]
+        a += row
+    end
+end
+# method, `a` after a call with 2 and with 3, and what the refusal of 4 says
+const FILLED = ((:rows!, 7.0, 13.0, ("`n` is 4", "4 entries in `rows`", "the array has 3")),
+    (:powers!, 9.0, 17.0, ("`n` is 4", "2^4 entries in `rows`", "the array has 8")))
+filled_state(method) = compile_state_transition(filled, method, (; a=1.0, bucket=(; w=2.0), n=3); outputs=(:a,))
+without_room(f) = try f(); "" catch e; e isa DimensionMismatch ? sprint(showerror, e) : rethrow() end
+@testset "$method, more entries than the array has, $run" for (method, two, three, words) in FILLED,
+        run in (interpreted, compiled, resolved)
+    s = filled_state(method)
+    @test run(s; n=2) == two
+    @test run(s; n=3) == three
+    refused = without_room(() -> run(s; n=4))
+    @test all(w -> occursin(w, refused), words)
+end
+@testset "$method, more entries than the array has, compiled C++" for (method, two, three) in FILLED
+    @test FixedFieldsCpp.calls(filled_state(method), chop(string(method)), [(; n) for n in (2, 3, 4, 62)]) ==
+        [(0, two), (0, three), (1, -1.0), (1, -1.0)]
+end
+
 # JAX knows a value where the caller gives a number or an array. It does not know one that `jax.jit` traces.
 @testset "JAX" begin
     command = get(ENV, "RK_JAX_PYTHON", "")

@@ -68,6 +68,12 @@ When joining two single states the three tests use the same numbers. The last tw
 
 The BlackJAX rule, `rule=:blackjax`, subtracts half of each endpoint momentum from the summed momentum. It checks the resulting vector against each endpoint velocity, and only for the run as a whole. A dot product of zero or less at either end is a turn.
 
+The rule departs from BlackJAX in one place, a log density of `+Inf`. BlackJAX gives such a state all the weight, and a chain that draws it never moves again. Here it has no weight under any rule, and the trajectory ends there as a divergence. This is how DynamicHMC reads every log density that is not finite. For a target that never returns `+Inf` the draws are BlackJAX's.
+
+A chain can also stand at a state whose log density is `+Inf` or NaN, where its caller started it or moved it. That state counts as one at `-Inf` does: the first state with a finite log density takes the draw. If the gradient there is not finite either, no trajectory leads away. Each transition then returns the same state and reports a divergence.
+
+A chain leaves such a start only if the first step of some transition ends at a finite log density. A warm-up gives it few tries. Each failed transition has the acceptance rate 0, and the step-size rule answers with a much shorter step: from a step of 0.4 the next ones are 0.93, 0.09 and 0.007. A chain that is still there after about three transitions then stays. So start every chain where the log density is finite.
+
 ```@eval kernels
 comparison("Stop when an endpoint turns back";
     source = [

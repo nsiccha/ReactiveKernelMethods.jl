@@ -135,6 +135,21 @@ function _size_of(s, n::Symbol, open::Tuple=())
     end
     found
 end
+# Whether each line that gives the quantity `n` a value makes an array from sizes, as `zeros(0)` and `fill(v, length(x))` do,
+# or copies one that is made so.
+function _all_from_sizes(s, n::Symbol, open::Tuple=())
+    layouts = s.layouts
+    (isnothing(layouts) || n in s.entries || n in open || any(h -> first(h) === n, layouts.handed)) && return false
+    lines = Any[rule for rules in (layouts.asked, layouts.rules) for rule in rules if n in rule.outputs && !_goes_back(rule.infer)]
+    !isempty(lines) && all(lines) do rule
+        _gives_same(rule.infer) && return _all_from_sizes(s, only(rule.inputs), (open..., n))
+        rule = _own_rule(rule)
+        math = rule.infer
+        math isa _MathLayout && length(math.expressions) == length(rule.outputs) || return false
+        x = math.expressions[findfirst(==(n), rule.outputs)::Int]
+        Meta.isexpr(x, :call) && _size_function(first(x.args), math.author) in (zeros, ones, fill)
+    end
+end
 function _size_in_rule(s, rule::_LayoutRule, place::Int, open::Tuple)
     _gives_same(rule.infer) && return _size_of(s, only(rule.inputs), open)
     rule = _own_rule(rule)

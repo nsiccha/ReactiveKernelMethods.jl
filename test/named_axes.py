@@ -9,9 +9,9 @@ import numpy as np
 sys.path.insert(0, sys.argv[1])
 jax.config.update("jax_enable_x64", True)
 
-import alone, bare, both, chol, mixed, part, record, search, wrapped
+import alone, bare, both, chol, mixed, part, record, search, without, wrapped
 
-for module in (alone, bare, both, chol, part, record, search, wrapped):
+for module in (alone, bare, both, chol, part, record, search, without, wrapped):
     assert not hasattr(module, "STATIC_INPUTS")
     assert not hasattr(module, "STATIC_FIELDS")
 
@@ -79,6 +79,7 @@ for module, build in (
     (record, lambda i, s: dict(first=s, rest=dict(v=i["x"] * s))),
     (chol, lambda i, s: jnp.eye(i["x"].size)),
     (part, lambda i, s: dict(v=i["x"] * s, rest=dict(unknown=jnp.ones(1)))),
+    (without, lambda i, s: dict(v=i["x"] * s, rest=dict(n=i["count"], plan=None))),
 ):
     step = jax.jit(module.bind(make=build).transition)
     for d in (1, 3):

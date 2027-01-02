@@ -205,16 +205,25 @@ Every derivative in the three files is first order.
    ```julia
    # 1. What the text does before the model: the point the model is asked at,
    #    and what the text adds to the model's density.
-   (; joint, added) = station_point(globals, point, station, logits, values)
+   (; joint, added) = station_point(globals, point, station, logits, values, unit)
    # 2. The model.
    density, direction = station_logdensity_slope(joint, owner)
    # 3. The chain rule. `station_pull` is dot(joint, direction) + added as one
    #    kernel, with `direction` held fixed; its slope in the inputs is
    #    (∂joint/∂x)' direction + ∂added/∂x.
-   pulled, slope = station_pull_slope(globals, point, station, logits, values, direction)
+   pulled, slope = station_pull_slope(globals, point, station, logits, values, unit, direction)
    value = density + added
    through_values = model_values_slope(base, slope.values)   # the globals also move the values
    ```
+
+   `unit` holds the arrays of the station's carried prior. It is read from the
+   tables before step 1 and is an input of both, because BRM's rule for the
+   density of that prior takes it as data.
+
+   A derivative takes numbers and arrays, and no names. So a table that it
+   reads holds none: the names by which a text picks a value of the model are
+   in a table of their own, which the build gives under `constants` alone
+   (`plan` and `names` of `_stations`).
 
    Where the text only writes entries of the joint point (the global term,
    the mapped values of a field), step 3 is a read of `direction` at those
@@ -466,7 +475,7 @@ Every derivative in the three files is first order.
     as outputs. A part, or a list of parts, is an argument of a method or of
     a routine and is handed on, always the same part; it is not assigned to
     another name in an update, stored in a record or returned. An entry of a
-    list of parts is that part at an index that the build knows. A part may
+    list of parts is that part at an index written as a number. A part may
     be there or not by a choice of the build. A method without `!` owns the
     names it assigns, one set for each call, and may call a routine with `!`
     that writes only into a name of the caller's own. In a loop over a list

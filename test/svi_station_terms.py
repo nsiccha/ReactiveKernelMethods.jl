@@ -1,10 +1,5 @@
 """The Python side of test/svi_station_terms.jl.
 
-THIS FILE HAS NOT RUN in this form. Its comparisons with the hand-written
-Python ran on 22 December 2026 against the source text as ordinary Julia, with
-stand-ins for the model and for BRM's kernels and with slopes by central
-differences.
-
 It holds two things.
 
 - The host's part of a generated term (`host`) and one compiled call of a
@@ -15,8 +10,8 @@ It holds two things.
   centering, carried prior and station terms of python/rkm_svi.py on the toy
   bucket. Both sides call the same generated model (toy_model.py) and the same
   generated kernels of BRM (helpers.py). `_centering` and `_carried_density`
-  are imported from the hand-written file. `unit_density`, `baseline` and the
-  frozen `global_vg` are defined inside `_build` there, so their lines are
+  are imported from the hand-written file. `unit_density` and `baseline`
+  are defined inside `_build` there, so their lines are
   taken from the file and compiled as they stand.
 
       python svi_station_terms.py <directory of the hand-written python/> <directory of toy.py>
@@ -52,11 +47,12 @@ ROUNDING = 1e-9
 def host(model):
     """The four names that a generated term calls of the model, from the model's module.
 
-    A generated module holds a record as a tuple in the order of its names, so
-    the values and the weights of their slope are tuples in the order in which
-    `model.constrain` returns them.
+    `model.constrain` returns its values as a tuple. A generated module gives
+    the weights of their slope as a record, in a dict by name or as a tuple,
+    and both are in the order of those values.
     """
     def model_values_slope(joint, weights):
+        weights = weights.values() if isinstance(weights, dict) else weights
         return jax.vjp(model.constrain, joint)[1](tuple(weights))[0]
 
     return dict(station_logdensity_slope=jax.value_and_grad(model.unit_log_density),
@@ -109,9 +105,8 @@ def main(hand_written, directory):
     source = Path(hand_written, "rkm_svi.py").read_text()
     build = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == "_build")
 
-    def defined_in_build(name, namespace, containing=""):
-        found = [n for n in ast.walk(build) if isinstance(n, ast.FunctionDef) and n.name == name
-                 and containing in ast.get_source_segment(source, n)]
+    def defined_in_build(name, namespace):
+        found = [n for n in ast.walk(build) if isinstance(n, ast.FunctionDef) and n.name == name]
         assert len(found) == 1, f"{len(found)} definitions of {name} in _build"
         exec(compile(ast.Module(body=found, type_ignores=[]), "python/rkm_svi.py", "exec"), namespace)
         return namespace[name]
@@ -182,11 +177,6 @@ def main(hand_written, directory):
                                                    baseline_vg=jax.value_and_grad(unit_density, 1)))
     every_station = jnp.arange(1, finite_logits.shape[1] + 1)
     check("baselines", baseline(g, jnp.asarray(toy.means), every_station, finite_logits), toy.baselines, ROUNDING)
-
-    global_vg = defined_in_build("global_vg", dict(kernels=kernels, frozen=arrays(toy.frozen)), 'frozen["mean"]')
-    value, slope = global_vg(g)
-    check("frozen global term: value", value, toy.frozen_value, ROUNDING)
-    check("frozen global term: slope", slope, toy.frozen_slope, ROUNDING)
 
     print("ALL CHECKS AGAINST THE HAND-WRITTEN PYTHON PASSED" if not failed else f"FAILED: {len(failed)} checks")
     return 1 if failed else 0

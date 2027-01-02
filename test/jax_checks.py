@@ -24,6 +24,7 @@ import numpy as np
 PYTHON = Path(__file__).resolve().parents[1] / "python"
 sys.path.insert(0, str(PYTHON))
 from rkm_checks import Checks, collected, compiled, guarded, lanes
+import rkm_svi
 
 BOUNDS = "BoundsError: index outside array axis 1"
 
@@ -369,6 +370,19 @@ def test_emitted(directory):
     columns = checks.compiled(slices.transition)
     equal(columns(x.T, inside)[0], [2., 6.])
     raises(lambda: columns(x.T, outside), checkify.JaxRuntimeError, BOUNDS)
+    # An SVI block runs its stations one after another, each under a branch, and
+    # raises a failed check after the call.
+    def stations(bound, carry, rows, settings, *, history, polish):
+        def station(row):
+            i, used = row
+            return jax.lax.cond(used, lambda: kernels.pick(bound, i), lambda: 0.)
+        return carry + settings * jnp.sum(jax.lax.map(station, rows))
+    block = rkm_svi.Block(rkm_svi._compiled_block(stations), x[0])
+    run = block.lower(1., (inside, every), 2., history=True, polish=False).compile()
+    equal(run(1., (inside, every), 2.), 11.)
+    equal(run(1., (outside, first), 2.), 5.)
+    raises(lambda: run(1., (outside, every), 2.), checkify.JaxRuntimeError, BOUNDS)
+    assert "callback" not in block.lower(1., (inside, every), 2., history=True, polish=False).as_text()
     print("emitted modules: :checkify raises only for the branch a chain took; :raise is the module of before")
 
 
@@ -420,10 +434,11 @@ def test_emitted_branch(directory):
 OWN_SITES = {
     # The helper.
     "rkm_checks.py": None,
-    # The SVI bundles are exported with the default runtime_checks = :raise,
-    # for which jax.vmap and jax.jit are the map and the compilation. The
-    # rewrite of the SVI drivers from RKM source removes this exception
-    # (design/svi-source.md, point 15).
+    # One `collected` holds a whole SVI block, and the maps in it are jax.vmap. A
+    # check in a branch of such a map still fails for a lane that did not take
+    # the branch, as it does with :raise. The model's module is exported with
+    # :raise. The rewrite of the SVI drivers from RKM source removes this
+    # exception (design/svi-source.md, point 15).
     "rkm_svi.py": None, "rkm_svi_fields.py": None, "rkm_svi_sweep.py": None,
     # `_take_lanes` gathers rows of arrays; no emitted function runs in it.
     "rkm_replica.py": Counter(jit=1),

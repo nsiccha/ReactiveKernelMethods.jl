@@ -23,11 +23,12 @@
 # are the same for every field, so they are called by name and bound where a
 # method is built. A method of a state gets bound names and a kernel outside a
 # state does not, so what calls one of BRM's kernels is a method of a state.
-# Two kinds of kernel cannot be that: a kernel that this file and
-# `svi_sweep.jl` both call, and a kernel that a derivative goes through. Such a
-# kernel takes the kernels of BRM that it calls as its last arguments, and the
-# method that calls it passes the bound names:
-# `length_scale(known, floor, place, globals, field_length)`. A function is
+# What this file and `svi_sweep.jl` both need is a method of a state that the
+# states of both hold (`_field_patterns`), or a kernel. A kernel takes the
+# kernels of BRM that it calls as its last arguments, and the method that calls
+# it passes the bound names:
+# `length_scale(known, floor, place, globals, field_length)`. So does a kernel
+# that a derivative goes through, which cannot be a method. A function is
 # fixed when the method is built and is no input of the program. Only the
 # argument that names the function is a plain name. Any other is a path, a
 # slice or an expression, as in a call without a function.
@@ -41,6 +42,8 @@
 # a bucket, and `svi_sweep.jl` also where the joint point holds a station
 # (`station_entries`). `bucket` holds the coupled rows and global columns of
 # each station (`rows`, `columns`) and the constant `structured`.
+
+using ReactiveKernels: ad_value_and_jacobian_kernel
 
 # BRM's kernel `name` as the texts bind it. `kernel` is its entry of
 # `_svi_field_kernels`. Where BRM returns several numbers as one tuple, the
@@ -72,28 +75,45 @@ _named_field_kernels(kernels) =
     (; value, slope) = field_length(known, floor, coordinate, sampled)
 end
 
-# The correlation of the points of one pattern, the state first and then its
-# parents: its `value`, and its slopes in the two length scales
-# (`spatial_slope`, `temporal_slope`). `east`, `north`, `lag` and `active` are
-# those of the pattern's points. Both files call it, with BRM's
-# `sweep_correlation` as the last argument.
-@kernel pattern_correlation(east, north, lag, active, spatial, temporal, sweep_correlation) = begin
-    points = eachindex(active)
-    pairs = [sweep_correlation(east, north, lag, active, i, j, spatial, temporal) for i in points, j in points]
-    value = [pair.value for pair in pairs]
-    spatial_slope = [pair.spatial_slope for pair in pairs]
-    temporal_slope = [pair.temporal_slope for pair in pairs]
+# The points of every pattern of a field: the state first and then its parents.
+# The states of both files hold one.
+@kernel _field_patterns(field) = begin
+    # The correlation of the points of pattern p: its `value`, and its slopes in
+    # the two length scales (`spatial_slope`, `temporal_slope`).
+    correlation(; p, spatial, temporal) = begin
+        geometry = field.geometry
+        east, north, lag, active = geometry.east[:, p], geometry.north[:, p], geometry.lag[:, p], geometry.active[:, p]
+        pairs = [sweep_correlation(east, north, lag, active, i, j, spatial, temporal)
+            for i in eachindex(active), j in eachindex(active)]
+        return (; value=[pair.value for pair in pairs], spatial_slope=[pair.spatial_slope for pair in pairs],
+            temporal_slope=[pair.temporal_slope for pair in pairs])
+    end
+end
+
+# A derivative kernel as the texts bind it: a kernel of one equation that calls
+# it. A target generates that equation, and the derivative in it, as it does any
+# other. A derivative kernel that is bound as it is stays a function that the
+# target has to be given by name. It may return the same arrays at every call,
+# which `_filled_kernel` says.
+function _derivative_call(derivative, inputs, results)
+    definition = :(derivative_call($(inputs...)) = begin
+        $(Expr(:tuple, results...)) = derivative($(inputs...))
+        return $(Expr(:tuple, results...))
+    end)
+    spec = ReactiveKernels.KernelSpec(definition; mod=@__MODULE__, bindings=(; derivative))
+    _filled_kernel(PureKernel(spec; have=inputs, want=results))
 end
 
 # The factor of the channel correlation with its Jacobian in the sampled
 # segment: one row per entry of the factor, column by column, and one column
 # per coordinate. Bound as `field_lkj_jacobian` where a method is built.
-_field_factor_jacobian(field_lkj) =
-    ad_value_and_jacobian_kernel(field_lkj, AutoEnzyme(); active=:segment, want=:result)
+_field_factor_jacobian(field_lkj) = _derivative_call(
+    ad_value_and_jacobian_kernel(field_lkj, AutoEnzyme(); active=:segment, want=:result),
+    (:segment, :channels), (:factor, :jacobian))
 
 @kernel _packed_field(field) = begin
     channels = length(field.channels)
-    points = size(field.geometry.active, 1)      # a state and its parents
+    patterns = _field_patterns(field)
 
     # The conditional of a state given its parents in pattern p,
     #
@@ -103,8 +123,7 @@ _field_factor_jacobian(field_lkj) =
     # those of the pattern's correlation in the length scales. An unsolvable
     # pattern gets variance 1 and is reported.
     pattern_conditional(; p, spatial, temporal) = begin
-        K = pattern_correlation(field.geometry.east[:, p], field.geometry.north[:, p], field.geometry.lag[:, p],
-            field.geometry.active[:, p], spatial, temporal, sweep_correlation)
+        K = correlation(patterns; p, spatial, temporal)
         solution = field_system(K.value[2:end, 2:end], K.value[2:end, 1])
         solved = solution.pivot == 1 && solution.variance > 0 && isfinite(solution.variance)
         return (; weights=solution.weights, variance=solved ? solution.variance : one(solution.variance),
@@ -120,21 +139,17 @@ _field_factor_jacobian(field_lkj) =
     law_at(; globals, patterns) = begin
         spatial = length_scale(field.spatial.known, field.spatial.floor, field.spatial.place, globals, field_length)
         temporal = length_scale(field.temporal.known, field.temporal.floor, field.temporal.place, globals, field_length)
-        factor, jacobian = field.known, nothing
-        if isnothing(field.known)
-            factor, jacobian = field_lkj_jacobian(globals[field.places], field.channels)
-        end
-        n, parents = length(patterns), points - 1
-        weights, variance, system = zeros(parents, n), ones(n), zeros(parents, parents, n)
-        Ks, Kt = zeros(points, points, n), zeros(points, points, n)
+        factor, jacobian = isnothing(field.known) ? field_lkj_jacobian(globals[field.places], field.channels) :
+            (field.known, nothing)
+        n, points = length(patterns), size(field.geometry.active, 1)      # a state and its parents
+        weights, variance = zeros(points - 1, n), ones(n)
+        system = [a == b ? 1.0 : 0.0 for a in axes(weights, 1), b in axes(weights, 1), k in eachindex(patterns)]
+        Ks, Kt = fill(0.0, points, points, n), fill(0.0, points, points, n)
         valid = isfinite(spatial.value) && spatial.value > 0 && isfinite(temporal.value) && temporal.value > 0
         # One pattern after the other, in the order of the list. A padding
-        # number is skipped, so nothing is solved for it.
+        # number is skipped, so nothing is solved for it and its entry stays.
         for k in eachindex(patterns)
-            if patterns[k] > size(field.geometry.active, 2)
-                system[:, :, k] = Matrix(1.0I, parents, parents)
-                continue
-            end
+            patterns[k] > size(field.geometry.active, 2) && continue
             solved = pattern_conditional(; p=patterns[k], spatial=spatial.value, temporal=temporal.value)
             weights[:, k] = solved.weights
             variance[k] = solved.variance
@@ -181,16 +196,15 @@ _field_factor_jacobian(field_lkj) =
     # score, and the cotangent of each parent's value. Summed over the
     # channels: the square and the cotangents of the weights.
     conditional_term(; z, state, parent, used, conditionals, k, active, owned) = begin
-        parents = eachindex(parent)
         b, F = conditionals.weights[:, k], conditionals.variance[k]
         residual = z[:, state]
-        for a in parents
-            residual = [field_residual(residual[c], b[a], z[c, parent[a]], used[a]) for c in 1:channels]
+        for a in eachindex(parent)
+            residual = [field_residual(residual[c], b[a], z[c, parent[a]], used[a]) for c in eachindex(residual)]
         end
-        scored = [field_score(residual[c], F, active, owned) for c in 1:channels]
+        scored = [field_score(residual[c], F, active, owned) for c in eachindex(residual)]
         score = [entry.score for entry in scored]
         sent = [field_parent(b[a], score[c], residual[c], z[c, parent[a]], used[a], owned)
-                for c in 1:channels, a in parents]
+                for c in eachindex(residual), a in eachindex(parent)]
         squares = [entry.square for entry in scored]
         weight_bars = [entry.weight_bar for entry in sent]
         return (; square=sum(squares), score, parent_bar=[entry.parent_bar for entry in sent],
@@ -218,7 +232,7 @@ _field_factor_jacobian(field_lkj) =
     # `conditionals` holds the plan's pattern j.
     pattern_densities(; conditionals, at, pattern, owned, square, weight_bar) = begin
         n = length(at)
-        owned_channels, total_square, total_weight_bar = zeros(Int, n), zeros(n), zeros(size(weight_bar, 1), n)
+        owned_channels, total_square, total_weight_bar = fill(0, n), zeros(n), zeros(size(weight_bar, 1), n)
         # The passes only add, so they may run together once adding at repeated indices is one operation.
         for r in eachindex(pattern)
             j = pattern[r]
@@ -256,9 +270,11 @@ _field_factor_jacobian(field_lkj) =
     factor_cotangent(; L, z, x_gradient, owned) = begin
         products = zero(L)
         for j in axes(z, 2)
-            products = [field_channel_bar(products[c, k], x_gradient[c, j], z[k, j]) for c in 1:channels, k in 1:channels]
+            products = [field_channel_bar(products[c, k], x_gradient[c, j], z[k, j])
+                for c in axes(L, 1), k in axes(L, 2)]
         end
-        return tril(products) - Diagonal(owned ./ diag(L))
+        return [c > k ? products[c, k] : c == k ? products[c, c] - owned / L[c, c] : zero(L[c, k])
+            for c in axes(L, 1), k in axes(L, 2)]
     end
 
     # The conditionals of `plan`, the plan of `owner`, at the owner's `point`.
@@ -268,16 +284,24 @@ _field_factor_jacobian(field_lkj) =
     add_term!(gradient; law, plan, owner, globals, point, readers) = begin
         L = law.factor
         # A state's value comes from the global draw, from the owner's point, or
-        # from this step's draw of the station that owns it.
-        x = [plan.owner[j] == 0 ? globals[plan.slot[c, j]] :
-             plan.owner[j] == owner ? point[plan.slot[c, j]] :
-             readers.values[readers.offset[plan.owner[j]] + plan.slot[c, j]]
-             for c in 1:channels, j in eachindex(plan.owner)]
+        # from this step's draw of the station that owns it. The shared states
+        # have owner 0 and an empty point. An index into an empty array is
+        # refused by JAX even where nothing reads it, so the length comes first.
+        others = [plan.owner[j] == 0 ? globals[plan.slot[c, j]] :
+                  plan.owner[j] == owner ? zero(eltype(globals)) :
+                  readers.values[readers.offset[plan.owner[j]] + plan.slot[c, j]]
+                  for c in axes(L, 1), j in eachindex(plan.owner)]
+        x = others
+        if length(point) > 0
+            x = [plan.owner[j] == owner ? point[plan.slot[c, j]] : others[c, j]
+                 for c in axes(L, 1), j in eachindex(plan.owner)]
+        end
         z = whitened(; L, x)
 
         # Entry `at[j]` of the law's conditionals holds the plan's pattern j,
         # and conditional r has the plan's pattern `plan.pattern[r]`.
         conditionals = law.conditionals
+        at = zero(plan.patterns)
         at = [searchsortedfirst(law.patterns, p) for p in plan.patterns]
         terms = [conditional_term(; z, state=plan.state[r], parent=plan.parent[:, r], used=plan.parent_mask[:, r],
             conditionals, k=at[plan.pattern[r]], active=plan.active[r], owned=plan.owned[r])
@@ -300,10 +324,12 @@ _field_factor_jacobian(field_lkj) =
 
         # The passes only add, so they may run together once adding at repeated indices is one operation.
         for c in 1:channels, j in eachindex(plan.owner)
-            plan.state_mask[j] || continue
-            if plan.owner[j] == 0
-                gradient.globals[plan.slot[c, j]] += own_gradient[c, j]
-            elseif plan.owner[j] == owner
+            plan.state_mask[j] && plan.owner[j] == 0 || continue
+            gradient.globals[plan.slot[c, j]] += own_gradient[c, j]
+        end
+        if length(gradient.point) > 0
+            for c in 1:channels, j in eachindex(plan.owner)
+                plan.state_mask[j] && plan.owner[j] == owner || continue
                 gradient.point[plan.slot[c, j]] += whole_gradient[c, j]
             end
         end
@@ -320,43 +346,44 @@ _field_factor_jacobian(field_lkj) =
     end
 end
 
-# One draw of every station whose states a batch's conditionals read. The draw
-# of the station that the model calls `owner`, of d coordinates, is
-# `values[offset[owner] .+ (1:d)]`. A bucket holds stations with points of one
-# layout. `model.owners` says what the model calls each.
-@kernel _field_readers(offset, values) = begin
-    # The stations `index` of one bucket, drawn with `noise[:, t]` and written
-    # after `start`. An index of 0 pads the list. A bucket's stations share
-    # the shape of their factor: a root, or with `bucket.structured` a log
-    # scale with a loading. Returns the largest owner among the drawn stations
-    # whose factor is too narrow to step, or 0.
-    draw!(; bucket, model, stations, coupling, index, noise, epsilon, eta, start) = begin
-        d = size(stations.mean, 1)
-        narrow = 0
-        for t in eachindex(index)
-            i = index[t]
-            i > 0 || continue
-            mean = stations.mean[:, i]
-            if !isnothing(coupling)
-                rows = bucket.rows[:, i]
-                zeta = coupling_noise(epsilon, bucket.columns[:, i], eta)
-                mean[rows] = coupled_mean(mean[rows], coupling.loading[:, :, i], zeta)
-            end
-            if bucket.structured
-                log_scale, loading = stations.log_scale[:, i], stations.loading[:, :, i]
-                shift = structured_offset(log_scale, loading, noise[1:d, t], noise[d+1:end, t])
-                if narrow_geometry(log_scale, loading)
-                    narrow = max(narrow, model.owners[i])
-                end
-            else
-                shift = unit_offset(stations.root[:, :, i], noise[:, t])
-            end
-            before = start + (t - 1) * d
-            offset[model.owners[i]] = before
-            values[before .+ (1:d)] = field_reader(mean, shift)
+# The readers of a step are the stations whose states a batch's conditionals
+# read, each with one draw. `readers` holds them as two arrays: the draw of the
+# station that the model calls `owner`, of d coordinates, is
+# `values[offset[owner] .+ (1:d)]`.
+#
+# This draws the stations `index` of one bucket with `noise[:, t]` and writes
+# them after `start`. An index of 0 pads the list. A bucket holds stations with
+# points of one layout, and `model.owners` says what the model calls each. They
+# share the shape of their factor: a root, or with `bucket.structured` a log
+# scale with a loading. Returns the largest owner among the drawn stations whose
+# factor is too narrow to step, or 0.
+@kernel draw_bucket!(readers; bucket, model, stations, coupling, index, noise, epsilon, eta, start) = begin
+    d = size(stations.mean, 1)
+    narrow = 0
+    for t in eachindex(index)
+        i = index[t]
+        i > 0 || continue
+        mean = stations.mean[:, i]
+        if !isnothing(coupling)
+            rows = bucket.rows[:, i]
+            zeta = coupling_noise(epsilon, bucket.columns[:, i], eta)
+            mean[rows] = coupled_mean(mean[rows], coupling.loading[:, :, i], zeta)
         end
-        return narrow
+        if bucket.structured
+            log_scale, loading = stations.log_scale[:, i], stations.loading[:, :, i]
+            shift = structured_offset(log_scale, loading, noise[1:d, t], noise[d+1:end, t])
+            if narrow_geometry(log_scale, loading)
+                narrow = max(narrow, model.owners[i])
+            end
+        else
+            shift = unit_offset(stations.root[:, :, i], noise[:, t])
+        end
+        before = start + (t - 1) * d
+        readers.offset[model.owners[i]] = before
+        entries = [before + c for c in eachindex(mean)]
+        readers.values[entries] = field_reader(mean, shift)
     end
+    return narrow
 end
 
 # One draw of every reader of a step, bucket after bucket. Returns the largest
@@ -364,7 +391,7 @@ end
 @kernel draw_readers!(readers; buckets, models, stations, couplings, draws, epsilon, eta) = begin
     narrow, start = 0, 0
     for (bucket, model, station, coupling, draw) in zip(buckets, models, stations, couplings, draws)
-        drawn = draw!(readers; bucket, model, stations=station, coupling, index=draw.index, noise=draw.noise, epsilon,
+        drawn = draw_bucket!(readers; bucket, model, stations=station, coupling, index=draw.index, noise=draw.noise, epsilon,
             eta, start)
         narrow = max(narrow, drawn)
         start += length(draw.index) * size(station.mean, 1)
@@ -378,7 +405,11 @@ end
         eta) = begin
     narrow = draw_readers!(readers; buckets, models, stations, couplings, draws, epsilon, eta)
     laws = map((field, list) -> law_at(field; globals, patterns=list), fields, patterns)
-    return (; laws, valid=all(law.valid for law in laws), narrow)
+    valid = true
+    for (law,) in zip(laws)
+        valid &= law.valid
+    end
+    return (; laws, valid, narrow)
 end
 
 # The terms of one owner in every field: their value, with their gradients

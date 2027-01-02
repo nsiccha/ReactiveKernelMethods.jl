@@ -9,7 +9,75 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
-## 0.1.107
+## 0.1.108
+
+### ReactiveKernels 0.2.538
+
+- **Breaking:** use ReactiveKernels 0.2.538 or later in the 0.2 series and
+  ReactiveKernelsJAX 0.1.73 or later in the 0.1 series. The minimum versions of
+  ReactiveKernelsCpp (0.1.36) and ReactiveKernelsPPL (0.2.188) stay. Take the
+  commits from [Install](README.md#install), which now selects
+  ReactiveKernelsCpp 0.1.39.
+- **Breaking, for JAX:** a slice whose end lies outside the array now raises a
+  `BoundsError` where the module gave numbers: `z[1:4]` of three rows that a
+  `plate` computes, and `a[1:k]` of prepared rows, `z[1:k]` of a plate's rows or
+  `A[:, 1:k]` of a matrix where `k` is data. With `runtime_checks = :nan` or
+  `:checkify`, a module with a slice whose ends are data, or with a slice of a
+  group's rows, now needs the JAX fork that `test/requirements-jax.txt` names.
+- **Breaking, for C++ with ReactiveKernelsCpp 0.1.37 or later:** an exported
+  function cannot have a name that the headers of macOS or Windows use, such as
+  `time`, `signal`, `wait` or `itoa`. Give it another `name`, as `time_kernel`.
+- **Breaking:** in a kernel, a `@traceable` helper with `on_error = :ignore`
+  converts its result to the type that it declares. `f(x)::Int = x[1]` returned
+  `1.5` for `[1.5]` and now stops with an `InexactError`.
+- **Recompute results** of a model or kernel of yours in these cases. Earlier
+  versions could give a number without an error.
+  - It is prepared without allocations, and a `@traceable` helper takes an
+    integer to a power that stands under a name and is negative, as
+    `f(x, p) = x[1]^p` called with `p = -1`. It gave `0.5` for `x = [2, 3]` and
+    now stops with Julia's `DomainError`. `x[1]^-1` is allowed as before.
+  - A cell of a `plate` with bound data calls a method with an argument of the
+    wrong type in an arm below a condition on a live value, as
+    `x > 0 ? part(x, k / 2) : -x` for a `part(s::Float64, k::Int)`. It now stops
+    with a `MethodError`, as in Julia.
+  - A prepared `Procedure`, or a method from `prepare_device` on a processor,
+    calls a function that draws from a generator, counts or assigns a global,
+    and a later kernel collects parts of several vectors in a list. The function
+    could run twice for one chain.
+- **Export JAX modules again** in these cases, and recompute what they gave.
+  - It has one of the slices above.
+  - It takes `sqrt`, a logarithm, `asin`, `acos`, `atanh`, `acosh`, `logit`,
+    `erfinv`, a fractional power or `Int` of a sum or difference of products, as
+    `sqrt(a*a - b*b)`. On a CPU, JAX rounded such a product together with the sum:
+    for `a == b` the root was `NaN` or about `1e-8` and is now 0, as in Julia.
+  - An operand of a chain of comparisons gives a name of the chain another value,
+    as in `n < (n = 9.0; 5.0) < 10.0`. The module compared with the old value.
+  - It has an ODE whose right-hand side takes a `sqrt` without a domain check,
+    as `sqrt(abs(x))`, and runs on a graphics card. Its numbers were right. A
+    module of ReactiveKernelsJAX 0.1.66 to 0.1.69 takes the slower solver.
+- **Export C++ again** if an operand of a chain of comparisons gives a name of
+  the chain another value, as in `0 < k < (k = 50; 3) < 9`. The C++ read the name
+  once and compared with the old value.
+- C++ export takes a kernel that reads, after a `while true` loop, a local that
+  only the loop assigns (ReactiveKernelsCpp 0.1.39). It stopped with "read before
+  assignment".
+- A kernel prepared without allocations no longer allocates for `sum(m; dims)`,
+  `cumsum`, `maximum` or `dropdims` in a `@traceable` helper where the axis
+  stands under a name. Copy such a result before you keep it. Column sums of
+  `abs2` of a difference of two matrices are as fast again as before
+  ReactiveKernels 0.2.510.
+- On Julia 1.10, loading a package such as CategoricalArrays, DataStructures or
+  NLopt after the first export or preparation no longer makes Julia compile parts
+  of ReactiveKernels again.
+
+### `prepare_device` measured a card's storage as a processor's
+
+- `prepare_device(program, prototypes; to = CuArray)` without `storage` now
+  works out the storage that a chain needs on the card. It took the number of a
+  processor. Where `bindings` has a Julia function and a kernel of the method
+  collects parts of several vectors in a list, a card can need more. The chains
+  then failed, and `device_failure` said that their storage can have run out. No
+  result was wrong. A `storage` that you gave by hand for this reason can go.
 
 ### A variable reassigned around a kernel in an argument of a bound call
 
@@ -17,9 +85,9 @@ this file. An entry that breaks something a dependant relies on says
   `@kernel` that reads a local variable assigned more than once around the
   kernel is now refused when the method is built, as in
   `value = told(c > 0 ? s : -s, s)` with `c` reassigned in the enclosing
-  function. Up to 0.1.106, cases whose shape was known from the other operands
-  built and read the variable's value when the method ran, whereas the method
-  would now keep the value from the build instead. Give the value a name of its
+  function. In earlier versions, cases whose shape was known from the other
+  operands built and read the variable's value when the method ran, whereas the
+  method would now keep the value from the build instead. Give the value a name of its
   own before the kernel, as in `c_now = c`. A plain equation without a bound
   call, such as `value = 2 * c + s` with `hints`, still builds and reads the
   variable at the run.
@@ -28,6 +96,145 @@ this file. An entry that breaks something a dependant relies on says
 
 - A named tuple written without a semicolon in a pure `@kernel` equation, as in
   `r = (a=x, b=2.0)`, now has a shape without `hints`. It was refused before.
+
+### The arguments of an update mean what they mean in Julia
+
+- An update that writes into an array argument, as `x[i] = v`, `x .= v` or
+  `copy!(x, v)`, writes into the caller's array. In earlier versions the update had a
+  copy, and the method was refused if nothing in the update read the array after
+  the write, or if anything else did. Write `add!(x, y)` where a refusal had you
+  write `x = add!(x, y)`; the second form works as before.
+- **Another value than before, now Julia's:** in earlier versions the write was lost
+  without an error where the update also read the array after it, as in
+  `r[1] = 9.0; out = sum(r)`, and no line of the method read the caller's array
+  after the call. The array then kept its old value in a `MethodState` that you
+  use for several calls of `run!`, and so did an observer's field that is written
+  once per tree, also on a chain. Now it has the new value, and the next run goes
+  on from that. An update that returns its new array is not affected, nor is a
+  result of `compile_state_transition`, which starts from its inputs at each call.
+- An update can give an argument that holds a named tuple or a random stream
+  another value, as `r = (; r..., counter=0)` or `r = q`. The name stands for the
+  new value from there on, and the caller's value stays as it is. Earlier
+  versions refused such a line.
+- Still refused, with the line to write instead:
+  - An update writes into an array argument, and in another line gives the
+    argument or the caller's name another array. The same holds for an array that
+    the call shows through an expression, as `view(w, 1:2)` or `c ? w : y`, if the
+    caller's array is read afterwards.
+  - An update writes a field of a named tuple, copies onto it or draws from a
+    stream, and gives the argument another value in a later line.
+  - A line gives the name of an argument that holds a state another value.
+  - A line gives the name of an argument a named tuple, and the build does not know
+    the fields of what the call gave. Name them with `hints`.
+- **Still another value than in Julia,** without an error, as in earlier versions.
+  Read the field in a line before the write:
+  - An update that is called as `act!(inner)` and assigns `inner = other`, both of
+    them states, reads from its argument what `other` has.
+  - An update that is told a named tuple with a field that an equation computes,
+    and writes what the equation reads, reads the new value of the field.
+
+### A depth limit above the arrays of a state
+
+- **Breaking:** a call whose `max_depth` is above the number of levels that the
+  given arrays were made for is refused at its start, before anything is
+  written. Before, Julia stopped with a `BoundsError`, and only once a
+  trajectory got that deep. The JAX module of a NUTS transition did not stop
+  under plain `jax.jit`: it read and wrote the last level in place of the missing
+  one, and went on with wrong trees and finite numbers. 0.1.105–0.1.107 do
+  this. A dense chain stopped with "index outside array axis 1", since its counts
+  of the depths were too short as well, and went on where only those were longer.
+- **Who is affected:** whoever raises `max_depth` in a state that exists, or
+  calls a resolved program or its JAX module with arrays made for a smaller one.
+  `reactive_nuts_state`, `jax_nuts_source`, `bind_nuts` and the fit runners make
+  the arrays from the same limit.
+- **What to do:** make a new state, or build again, with the larger limit. In a
+  state that you keep, write the larger arrays first and `max_depth` after them.
+- The same holds for every array that an author's text declares with an input as
+  its length, as `Vector{typeof(x)}(undef, n)` or `2^n`. `program_text` lists
+  each as a line such as `holds at entry: size(pending_first, 1) >= max_depth`.
+- In a JAX module the writer of `max_depth` in `WRITERS` refuses a known number,
+  and so does a round. A traced number is a `checkify` check, which a module of
+  `runtime_checks=:checkify` reports. Under plain `jax.jit`, a traced
+  `max_depth` that did not come through the writer is still not refused.
+
+### A dense metric that is not symmetric
+
+- A dense `inverse_mass` that is not symmetric is refused with words of its own.
+  They name two entries that differ and the ways out, `Symmetric(M)` for the
+  upper half and `Symmetric(M, :L)` for the lower one. Before, the refusal was
+  "must be positive definite", also for a product `L * L'` that is symmetric but
+  for the last digit. This holds for NUTS, for `hamiltonian_monte_carlo` and for
+  the start of a dense chain.
+
+### NUTS where the log density is `+Inf` or NaN
+
+- **Fixed: with `rule=:blackjax`, and so in `fixed_dense_method`, a chain could
+  draw a state whose log density is `+Inf`, and then never moved again.** Every
+  later transition diverged and returned that state. Such a state now has no
+  weight, and the trajectory ends there as a divergence, as under `:dynamichmc`
+  and `:stan` since 0.1.91. An observer gets the energy error `-Inf` there,
+  which was `+Inf`, and the state no longer counts as accepted in
+  `acceptance_rate`.
+- **This is the one departure of `:blackjax` from BlackJAX,** which accepts
+  such a state. For a target that never returns `+Inf` the draws are BlackJAX's,
+  as before.
+- **Fixed under every rule: a chain that stands at a log density of `+Inf` or
+  NaN can now leave it.** Its caller may have started it there or moved it there.
+  Before, no other state had weight against it, so each transition diverged and
+  returned it. It now counts as a start at `-Inf` always has: the first state
+  with a finite log density takes the draw. In the tree of
+  `nuts_advance_state`, `energy0` is then `+Inf`, which was `-Inf` or NaN.
+- **Fixed: `record_leaves=true` gave NaN in `leaf_weights` for a transition
+  that leaves a start at `-Inf`.** All the probability now stands on the state
+  that became the draw, also for a start at `+Inf` or NaN.
+- **Not changed:** at a state whose gradient is not finite either, each
+  transition diverges and returns that state. Give another start.
+- **Not changed: the warm-up of `fixed_dense_method` can fail to leave such a
+  start, also one at `-Inf`.** The step-size rule shortens the step after every
+  transition that fails, so a chain that is still there after about three
+  transitions stays for good, and every transition diverges. Start each chain
+  where the log density is finite.
+- **What changes for you:** for a target that never returns `+Inf`, with starts
+  whose log density is not NaN, every draw stays the same to the last bit.
+  Export a module or C++ source of NUTS again to get the repair. The text of
+  every such export changes. Finish a fit with the export that began it:
+  `resume=True` checks the files and refuses another export.
+
+### BRM's minibatch SVI on a GPU
+
+- **A failed runtime check of `brm_svi_fit(...; device=:gpu)` is now raised after
+  the block of iterations in which it failed.** Before, every check called the
+  host from inside the compiled program, in the loop over the stations. The
+  checks of the model's own module still do.
+- The term of the globals is generated from the package's source, also where
+  BRM's Gaussian of an earlier window takes its place. The baseline of the
+  coupling update comes from the station term that the fit already has. Both give
+  the numbers of BRM's own fit as before, within the tolerance of the tests, `1e-9`.
+- **The term of one station can be generated too, and this is switched off.** On a
+  GPU the generated term took 1.2 to 2.1 times as long as the hand-written one,
+  and its derivative needs Enzyme loaded. A fit takes the hand-written one, and
+  there is no public option for the other.
+- Nothing changes in your call. The time of a fit against 0.1.106 is not measured.
+
+### `map` over a tuple, and sizes that the build knows
+
+- `map(f, xs)` over a tuple of known length, with an `f` that calls no method of
+  the state, now works in JAX, as in `xs = map(r -> r.x, records)`. The build
+  writes the call out for each entry. A `map` over an array stays as it was.
+- A condition on the size of an array that is made from sizes is decided when the
+  method is built: `if length(v) > 0` after `v = zeros(0)`. Before, both arms
+  stayed, and JAX refused `v[1]` in the arm that never runs. This holds where
+  every line that gives `v` a value is `zeros`, `ones` or `fill` of sizes.
+- `jax_source` takes a state that holds a record with a part that is `nothing`. It
+  stopped there.
+
+## 0.1.107
+
+- `rkm_bundle.export_sources(directory, *, kind)` returns the export file
+  digests recorded by WarmupHMC and fixed dense fits without importing
+  generated Python. See [Shared fit orchestration](README.md#shared-fit-orchestration).
+  To resume an interrupted fit, keep its original runtime. The restart
+  identity includes `rkm_bundle.py`, which changed in this version.
 
 ## 0.1.106
 

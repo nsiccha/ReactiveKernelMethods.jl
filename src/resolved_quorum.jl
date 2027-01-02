@@ -57,6 +57,11 @@ compile there only for a round whose loops run equally long in every chain; JAX
 names the loop otherwise. The README names a fork of JAX that runs such a loop
 where the loop holds no check of its own.
 
+The writer of a quantity that is the length of arrays in the state, as `max_depth`
+is, refuses a known number that the arrays have no room for. Write the larger
+arrays first and the number after them, or make a new state. Under plain `jax.jit`
+a traced number that did not come through the writer is not refused.
+
 A loop that counts to one of the method's `common` quantities runs equally
 long in every chain: these operations give the chains of a batch the first
 chain's value of each as one value that is not mapped, and `begin_quorum`
@@ -157,12 +162,18 @@ def _reader(i):
         return lambda state: (state, _read_summary_value(state))
     return lambda state: (state, state[0][i])
 
-def _writer(i):
+$(_written_rooms(graph, carried))def _writer(i):
     if i == _CARRIED:
         def refuse(state, value):
             raise ValueError('the summary is computed from the carried state')
         return refuse
-    return lambda state, value: (state[0][:i] + (value,) + state[0][i + 1:], state[1])
+$(any(n -> !isempty(_carried_rooms(graph, carried, n)), carried) ? """
+    if i in _ROOM:
+        def write(state, value):
+            _ROOM[i](state, value)
+            return (state[0][:i] + (value,) + state[0][i + 1:], state[1])
+        return write
+""" : "")    return lambda state, value: (state[0][:i] + (value,) + state[0][i + 1:], state[1])
 
 READERS = tuple(_reader(i) for i in range(_CARRIED + 1))
 WRITERS = tuple(_writer(i) for i in range(_CARRIED + 1))
@@ -208,6 +219,23 @@ def summary(state):
     isempty(data) || append!(names, ("prepare_data", "DATA"))
     source = _bound_jax_module(String(take!(out)), names; preamble=_JAX_QUORUM_PREAMBLE, runtime_checks)
     _jax_target(source, graph)
+end
+
+# The checks of a writer, by the place of the quantity that it writes (`_written_python_check`). A method without an array
+# whose length is an entry has none, and its module's text is unchanged.
+_carried_rooms(graph, carried, name) = filter(c -> c.array in carried, _rooms_of(graph, name))
+function _written_rooms(graph, carried)
+    out, counted = IOBuffer(), filter(n -> !isempty(_carried_rooms(graph, carried, n)), carried)
+    at(n) = findfirst(==(n), carried) - 1
+    for name in counted
+        println(out, "def _room_$(at(name))(state, value):")
+        for condition in _carried_rooms(graph, carried, name)
+            _written_python_check(out, "    ", condition, n -> n === name ? "value" : "state[0][$(at(n))]")
+        end
+        println(out)
+    end
+    isempty(counted) || println(out, "_ROOM = {", join(("$(at(n)): _room_$(at(n))" for n in counted), ", "), "}\n")
+    String(take!(out))
 end
 
 # `bind` takes the data of a method by one name, `data`, whatever the method calls its data quantities. A black box

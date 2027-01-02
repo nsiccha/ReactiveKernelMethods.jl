@@ -41,6 +41,13 @@ end
         out = sum(x[d+1:end])
     end
     repeated!() = (out = sum(repeat(x, size(V, 2) + 1)))
+    empty!() = begin
+        v = zeros(size(V, 2))
+        out = sum(x)
+        if length(v) > 0
+            out = out + 10 + v[1]
+        end
+    end
 end
 
 const AT = ((; x=[1.0, 2.0], V=zeros(2, 0)), (; x=[1.0, 2.0], V=[3.0; 4.0;;]), (; x=[1.0, 2.0], V=[3.0 5.0; 4.0 6.0]),
@@ -53,7 +60,8 @@ julia(::Val{:branch!}, V, x) = size(V, 2) == 0 ? sum(x) : 3 * sum(x)
 julia(::Val{:square!}, V, x) = sum(zeros(length(x), length(x)) .+ x)
 julia(::Val{:tail!}, V, x) = sum(x[size(V, 2)+1:end])
 julia(::Val{:repeated!}, V, x) = sum(repeat(x, size(V, 2) + 1))
-const METHODS = (:chosen!, :choice_of_sums!, :two_sizes!, :in_a_kernel!, :branch!, :square!, :tail!, :repeated!)
+julia(::Val{:empty!}, V, x) = sum(x) + (size(V, 2) > 0 ? 10 : 0)
+const METHODS = (:chosen!, :choice_of_sums!, :two_sizes!, :in_a_kernel!, :branch!, :square!, :tail!, :repeated!, :empty!)
 built(method, at) = compile_state_transition(by_size, method, (; out=0.0, at...); outputs=(:out,))
 
 @testset "$method" for method in METHODS, at in AT
