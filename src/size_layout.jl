@@ -97,10 +97,14 @@ function _axes_from_sizes(sizes, env::Dict{Symbol,Any}, author::Module)
     end
     Tuple(ax)
 end
+# Whether `x` is written `a:b`.
+_from_to(@nospecialize(x)) = Meta.isexpr(x, :call, 3) && first(x.args) in (:(:), GlobalRef(Base, :(:)), Base.Colon())
 # Whether a shape in `x` follows from a size, so that the names which stand for one are to be looked up.
 _makes_from_sizes(@nospecialize(x)) = x isa Expr && x.head ∉ (:quote, :inert) &&
     (x.head === :call && (f = first(x.args); (f isa GlobalRef ? f.name : f) in (_MADE_FROM_SIZES..., :reshape, :repeat, :I)) ||
-     x.head === :ref && any(i -> Meta.isexpr(i, :call, 3) && first(i.args) in (:(:), GlobalRef(Base, :(:)), Base.Colon()), x.args[2:end]) ||
+     x.head === :ref && any(_from_to, x.args[2:end]) ||
+     x.head === :comprehension && Meta.isexpr(only(x.args), :generator) &&
+        any(a -> Meta.isexpr(a, :(=), 2) && _from_to(last(a.args)), only(x.args).args[2:end]) ||
      any(_makes_from_sizes, x.args))
 
 # The rule with the sizes that the names in it stand for, as far as the lines written so far say it.
@@ -207,7 +211,11 @@ function _range_axis(@nospecialize(x), of, env::Dict{Symbol,Any}, author::Module
     inner = copy(env)
     _know_size!(inner, :end, _extent(of))
     _know_size!(inner, :begin, _NamedExtent(1, 1))
-    from, to = _size_axis(x.args[2], inner, author), _size_axis(x.args[3], inner, author)
+    _axis_between(x, inner, author)
+end
+# The axis of `a:b`, where `a` and `b` are sizes.
+function _axis_between(x::Expr, env::Dict{Symbol,Any}, author::Module)
+    from, to = _size_axis(x.args[2], env, author), _size_axis(x.args[3], env, author)
     (isnothing(from) || isnothing(to)) && return nothing
     found = from.origin === 1 ? to : _computed_extent(:+, _computed_extent(:-, to, from), _NamedExtent(1, 1))
     # `a:b` with `b` below `a` has no entry, however far below it is. At other sizes that can be so where it is not here.

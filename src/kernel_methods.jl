@@ -2554,7 +2554,8 @@ Base.@nospecializeinfer function _kernel_call_values(s, @nospecialize(targets::T
     returned = length(routine.returns)
     returned == 0 && throw(ArgumentError("$(routine.name) returns no value; end it with `return value`"))
     returned == nfields(targets) || throw(ArgumentError(
-        "$(routine.name) returns $returned values, but the call assigns $(nfields(targets))"))
+        "$(routine.name) returns $returned values, but the call assigns $(nfields(targets)). Write one name on the left for each " *
+        "value, as in `$(join(("x$i" for i in 1:returned), ", ")) = $(routine.name)(...)`"))
     body, results = _kernel_expand(s, f, args, kws)
     values = Any[results[n] for n in routine.returns]
     # What the update returns can be a value that has a name already, as `r` of `return r` (kernel_names.jl).
@@ -3315,7 +3316,7 @@ function _kr_expr(x, env, caller, own=(); target=false, part=false, whole=true, 
         # assigned. A number fixed at build is a quantity where an equation reads it.
         target && x isa Symbol && return _kr_code(_kr_call(part ? :_kernel_part_target : :_kernel_target, env, QuoteNode(x)))
         read = single ? :_kernel_single_slot : :_kernel_slots
-        return _kr_code(target ? _kr_call(:_kernel_slots, _kr_written(x,env)) : _kr_call(read, env, _kr_member(x,env)))
+        return _kr_code(target ? _kr_call(:_kernel_written_slots, string(x), _kr_written(x,env)) : _kr_call(read, env, _kr_member(x,env)))
     end
     x isa Expr || return x
     if target && x.head === :tuple
@@ -3960,6 +3961,11 @@ function _kr_temp_block(eqs, callees, lhs, rhs, env, line, caller, derived, said
     _holds_identity(rhs) || any(eq -> _holds_identity(last(eq)),eqs) ? _kr_told_written(eqs,env,temps) : temps
 end
 
+# Whether the equation `a, b = x, y` of a state stands for `a = x` and `b = y`. Julia computes the whole right side first, so
+# no value reads a name of the left side.
+_one_by_one(lhs, rhs) = Meta.isexpr(lhs,:tuple) && Meta.isexpr(rhs,:tuple) && length(lhs.args) == length(rhs.args) > 1 &&
+    all(n -> n isa Symbol && n !== :_, lhs.args) && allunique(lhs.args) &&
+    !any(v -> Meta.isexpr(v, (:..., :parameters, :kw, :(=))) || any(n -> _mentions(v, n), lhs.args), rhs.args)
 # `said` is the statement as a refusal says it (`_kernel_undefined`, `_kr_ask_kernels`).
 # `joint` is the number of names that take their values from `lhs`, the results of a kernel together (`_kr_results_call`).
 function _kr_assign(lhs, rhs, env, line, caller, derived, said=Expr(:(=),lhs,rhs); joint::Int=0)
@@ -3972,6 +3978,8 @@ function _kr_assign(lhs, rhs, env, line, caller, derived, said=Expr(:(=),lhs,rhs
     part = derived ? _fields_part(lhs) : nothing
     isnothing(part) || _refuse_fields_part(part,lhs,rhs)
     lhs, rhs = _kr_bank(lhs), _kr_bank(_kr_name_keywords(rhs))
+    derived && _one_by_one(lhs,rhs) &&
+        return _kr_block(Expr(:block,(Expr(:(=),n,v) for (n,v) in zip(lhs.args,rhs.args))...),env,line,caller,true)
     l = _kr_expr(lhs,env,caller; target=true)
     field = _kr_field_of_own(rhs)
     isnothing(field) || return _kr_call(:_kernel_field_of_own,env,QuoteNode(field),QuoteNode(_kr_written(_without_own_values(said))),QuoteNode(line))
@@ -4105,6 +4113,8 @@ function _kernel_add_slice(s, name, i, rhs, d, origin, rank)
     isnothing(before) ? write : Sequence(before, write)
 end
 
+# `v[a:b]` as one entry of a loop over the range, which stands at the place `at`: `v[k]`.
+_loop_entry(x::Expr, at::Int) = Expr(:ref, Any[i == at ? :k : x.args[i] for i in eachindex(x.args)]...)
 # The storage behind `v[i] = x` takes the index and the value from quantities.
 # Name those that are not one yet, as in `v[1] = x + y`.
 function _kr_entry_write(lhs,rhs,env,line,caller,said)
@@ -4116,6 +4126,8 @@ function _kr_entry_write(lhs,rhs,env,line,caller,said)
         "`$lhs = ...` writes one entry of a matrix; write a whole row or column (`A[:, j] = x`), or the whole array"))
     k = only(axes)
     i = lhs.args[k]
+    _from_to(i) && throw(ArgumentError("`$lhs = ...` writes a range of entries at once, and an update writes one at a time. Write " *
+        "a loop over the range, as in `for k in $i; $(_loop_entry(lhs, k)) = ...; end`"))
     zero_based = Meta.isexpr(i,:call,3) && i.args[1] === :+ && i.args[3] === 1 && _kr_isfield(i.args[2])
     entry, eqs = copy(lhs), Pair{Symbol,Any}[]
     named(x, what) = (push!(eqs,gensym(what) => x); first(last(eqs)))
