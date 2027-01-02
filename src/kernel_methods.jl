@@ -5376,6 +5376,8 @@ end
 # `x op= y` is `x = x op y`. `&` and `|` compute both sides, as in Julia.
 const _kr_updates = Dict(:(+=)=>:+, :(-=)=>:-, :(*=)=>:*, :(/=)=>:/,
     :(.+=)=>:.+, :(.-=)=>:.-, :(.*=)=>:.*, :(./=)=>:./, :(&=)=>:&, :(|=)=>:|, :(.&=)=>:.&, :(.|=)=>:.|)
+# Whether the assignment `x` is `p .= v` or `p .+= v`, which write into what `p` has and give the name no other value.
+_is_dotted_write(x::Expr) = startswith(String(x.head),'.')
 
 # An assignment whose right side holds a choice that the build may decide
 # (kernel_static.jl): `x = c ? a : b` is `x = a` or `x = b` where the build
@@ -6217,31 +6219,33 @@ end
 # collects what a text assigns asks here, in the author's text and in the lowered one: a name that is missed is taken
 # for one of whoever holds or calls the text, and written there.
 _left_places(lhs) = Meta.isexpr(lhs,(:tuple,:parameters)) ? Any[p for t in lhs.args for p in _left_places(t)] : Any[lhs]
-function _kernel_locals!(names, x, inside=false)
+# The names that `x` gives a value go to `names`. `p .+= v` writes into the array that `p` has: it counts as well where a
+# caller asks which names `x` changes, and not with `fills=false`, for the names that an update has to itself.
+function _kernel_locals!(names, x, inside=false; fills=true)
     x isa Expr && x.head !== :generator || return
     # The variable of a loop among the statements is a name of the method, and that of a loop inside an expression is not.
     if x.head === :let || Meta.isexpr(x,:function,2) || _kr_method(x) || inside && _binds_names(x)
         for (part,own) in _named_parts(x)
             inner = Symbol[]
-            _kernel_locals!(inner,part,true)
+            _kernel_locals!(inner,part,true; fills)
             append!(names,filter!(!in(own),inner))
         end
         return
     elseif x.head === :->
         # What the function declares by a `local` is its own, and so are its arguments.
         inner, own = Symbol[], _declared_names!(collect(_syntax_names!(Set{Symbol}(),first(x.args))),last(x.args))
-        _kernel_locals!(inner,last(x.args),inside)
+        _kernel_locals!(inner,last(x.args),inside; fills)
         append!(names,filter!(!in(own),inner))
         return
     end
-    if x.head === :(=) || haskey(_kr_updates,x.head)
+    if x.head === :(=) || haskey(_kr_updates,x.head) && (fills || !_is_dotted_write(x))
         for place in _left_places(first(x.args))
             place isa Symbol && place !== :_ && push!(names,place)
         end
     elseif x.head === :kr_call
         append!(names,(t for t in first(x.args) if t isa Symbol))
     end
-    foreach(((i,a),) -> _kernel_locals!(names,a,inside || _is_value_part(x,i)), enumerate(x.args))
+    foreach(((i,a),) -> _kernel_locals!(names,a,inside || _is_value_part(x,i); fills), enumerate(x.args))
     nothing
 end
 # Whether the part `i` of the statement `x` is read as a value: what is assigned, a condition, and what a call is given.
@@ -6255,7 +6259,7 @@ function _kr_written_arguments!(names, x, arguments)
     note(t) = (root = _kr_root(t); root isa Symbol && root in arguments && root ∉ names && push!(names,root))
     part(t) = t isa Expr && note(t)
     if x.head in (:(=),:.=) || haskey(_kr_updates,x.head)
-        foreach(x.head === :.= ? note : part, _left_places(first(x.args)))
+        foreach(_is_dotted_write(x) ? note : part, _left_places(first(x.args)))
     elseif x.head === :kr_call
         foreach(part, first(x.args))
     elseif x.head === :call && length(x.args) == 3 && first(x.args) in _COPIES
@@ -6267,17 +6271,19 @@ end
 
 # ---- An argument that is assigned and not read again -----------------------
 #
-# What an update is told is held in a copy where its text assigns the name
-# (`_kernel_expand`, `_kernel_expanded`), so the assignment reaches no caller.
-# An update that reads the name afterwards uses the copy as a value of its own,
-# and one that returns it hands it back. One that does neither expected the
+# What an update is told is held in a copy where its text gives the name another
+# value (`_kernel_expand`, `_kernel_expanded`), so that reaches no caller, as in
+# Julia. An update that reads the name afterwards uses the copy as a value of its
+# own, and one that returns it hands it back. One that does neither expected a
 # write to arrive, or says nothing: it is refused where the method is built.
 #
 # Whether the name is read is decided by the text alone, in every build alike:
 # a read counts wherever the text can come to it after the assignment, in the
 # next round of a loop and in an arm that a build cuts. A read that only gives
 # the name its next value is none, as in `total += xs[i]` in a loop: the sum is
-# lost all the same. `x[i] = v` and `copy!(x, v)` write into that copy too.
+# lost all the same. `x[i] = v`, `x .= v` and `copy!(x, v)` write into the array
+# that the name has. That is the caller's, or a copy of it where a line gives one
+# of the two names another value (`_shares_array`).
 #
 # What the call gives decides the rest (`_kernel_unread`, `_kernel_lost`). A
 # record that is handed whole is not copied, so a method of a state that
@@ -6300,8 +6306,8 @@ _kr_calls_update(x, layered::Bool) = x isa Expr && ((x.head === :call && first(x
     any(a -> _kr_calls_update(a,layered),x.args))
 # The names that are read from `x` on, where `live` are those read after it.
 # Each assignment to a name that is not among those goes to `found`, as `:name`
-# or, for a write into an entry and a copy, `:part`, with the name, the statement
-# and its line: the last one in the text comes first. `loop` holds what is read
+# or, for a write into an entry, a dotted one and a copy, `:part`, with the name, the
+# statement and its line: the last one in the text comes first. `loop` holds what is read
 # where the loop around `x` ends and where its next round begins.
 function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Module, line, layered::Bool, loop=nothing)
     before(y, after, at=line) = _kr_live!(found,y,after,names,caller,at,layered,loop)
@@ -6380,7 +6386,8 @@ function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Modu
         renews && _kr_late!(found,setdiff(live,assigned),x,line)
         unread, lost = setdiff(assigned,after), setdiff(entered,after)
         isempty(lost) || push!(found,(:part,first(sort!(collect(lost))),x,line))
-        isempty(unread) || push!(found,(:name,first(sort!(collect(unread))),x,line))
+        # `x .= v` and `x .+= v` write into the array that `x` has, and give the name no other.
+        isempty(unread) || push!(found,(_is_dotted_write(x) ? :part : :name,first(sort!(collect(unread))),x,line))
         setdiff!(after,assigned)
         # The value of a name that nothing reads: what it is computed from is not read for that name's own sake.
         # An update that computes it may keep what it is told, so there each read counts.
@@ -6453,13 +6460,14 @@ function _kernel_unread(s, private::Bool, update::Symbol, name::Symbol, @nospeci
     end
     throw(ArgumentError(said()))
 end
-# The same for a write into an entry of an argument and for a copy onto it.
+# The same for a write into an entry of an argument, for a dotted one into the whole of it and for a copy onto it.
 function _kernel_lost(s, private::Bool, update::Symbol, name::Symbol, @nospecialize(statement), line::LineNumberNode)
     slot = get(s.arguments,name,nothing)
     slot isa Symbol && slot !== :self && !_kernel_told_record(s,name,private) || return
     # The caller's array has the write.
     name in s.source.build.frame.arrays && return
-    instead = Meta.isexpr(statement,:call) ? "$(first(statement.args))(s.$name, ...)" : "s.$name[...] = ..."
+    instead = Meta.isexpr(statement,:call) ? "$(first(statement.args))(s.$name, ...)" :
+        "s.$name$(_is_dotted_write(statement) ? "" : "[...]") $(statement.head) ..."
     # A value that no equation gives an example of can be a named tuple, as the result of a function of `bindings`. With
     # `hints` that say its fields the call would write them.
     unsure = !isnothing(s.source.layouts) && Meta.isexpr(statement,:call) && _nothing_says(s.source,slot)
@@ -6955,7 +6963,7 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
     read_first = _kr_read_first(body,[pos;kw],returns,defaults)
     env, writes = gensym.((:scope,:writes))
     locals = Symbol[]
-    _kernel_locals!(locals, body)
+    _kernel_locals!(locals, body; fills=false)
     # A method with `!` keeps its explicit locals and the temporaries of the lowering private. A method
     # without `!` owns every name it assigns, as a free routine does (`_kr_owns`).
     open = (own || !isempty(declared)) ? _kr_check_own(name, body, [pos;kw], added, returns, line, own, declared) :

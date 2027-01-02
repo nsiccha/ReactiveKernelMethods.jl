@@ -473,6 +473,38 @@ end
     end
 end
 
+# Two sums of the positions in an array of the observer's own, which an accumulator writes into through its argument. The
+# second accumulator also reads the array there. Up to 0.1.106 both were refused. An accumulator as the second one that is
+# called at the start of each tree alone, as for `started` here, was built, and left the field at zero without a word.
+@kernel adds_into(n) = begin
+    add!(r, x) = begin
+        r .= r .+ x
+        n += 1
+    end
+end
+@kernel adds_into_and_reads(n, newest) = begin
+    add!(r, x) = begin
+        r .+= x
+        newest = sum(r)
+        n += 1
+    end
+end
+@kernel sums_through_arguments() = begin
+    adds = adds_into(n_added)
+    reads = adds_into_and_reads(n_read, newest)
+    starts = adds_into_and_reads(n_started, at_start)
+    observe_initial!(; z) = begin
+        n_added, n_read, n_started, newest, at_start = 0, 0, 0, 0.0, 0.0
+        by_line, added, added_and_read, started = zero(z.position), zero(z.position), zero(z.position), zero(z.position)
+        add!(starts, started, z.position)
+    end
+    observe_leaf!(; z) = begin
+        by_line = by_line .+ z.position
+        add!(adds, added, z.position)
+        add!(reads, added_and_read, z.position)
+    end
+end
+
 # `leaf_count` without its start: the observer updates a field that its text never starts.
 @kernel counts_unstarted() = begin
     observe_leaf!() = begin
@@ -603,6 +635,15 @@ end
     @test length(energies) == 1 << EXT_ARGS.max_depth
     @test energies[1] == read!(b, :energy0)
     @test energies[1:n + 1] ≈ read!(b, :energy0) .- errors[1:n + 1]
+
+    # An accumulator that writes into the array that it is told writes the observer's field.
+    told = reactive_nuts_method(; value_and_gradient=target, observers=(sums_through_arguments,))
+    summed = reactive_nuts_state(told; EXT_ARGS...)
+    run!(summed, told)
+    by_line = read!(summed, :by_line)
+    @test !iszero(by_line) && read!(summed, :added) == read!(summed, :added_and_read) == by_line
+    @test read!(summed, :n_added) == read!(summed, :n_read) == n && read!(summed, :newest) == sum(by_line)
+    @test read!(summed, :started) == EXT_ARGS.position && read!(summed, :at_start) == sum(EXT_ARGS.position)
 
     # An observer's own input is an input of the method.
     counted = reactive_nuts_method(; value_and_gradient=target, record_leaves=true,
@@ -7649,17 +7690,17 @@ end
     build(; kwargs...) = reactive_nuts_method(; value_and_gradient=ext_target(), kwargs...)
 
     # The energy error at a state whose log density is not finite. One doubling from the start makes one such state.
-    # Under `:blackjax` a log density of `Inf` gives the error `Inf`, and the state counts as accepted.
+    # Under every rule a log density that is not finite gives the error `-Inf`, and the state counts as rejected.
     unbounded = BlackBoxKernel(:eval; native=NativeBinding(beyond_start))
-    for (rule, errors) in (:dynamichmc => (-Inf, -Inf, -Inf), :stan => (-Inf, -Inf, -Inf), :blackjax => (-Inf, -Inf, Inf))
+    for rule in (:dynamichmc, :stan, :blackjax)
         method = reactive_nuts_method(; value_and_gradient=unbounded, rule, observers=(last_error,))
-        for (value, error) in zip((NaN, -Inf, Inf), errors)
+        for value in (NaN, -Inf, Inf)
             BEYOND[] = value
             state = reactive_nuts_state(method; EXT_ARGS..., max_depth=1)
             run!(state, method)
             @test read!(state, :n_states) == 1
-            @test read!(state, :last_seen_error) == error
-            @test read!(state, :acceptance_rate) == (error == Inf ? 1.0 : 0.0)
+            @test read!(state, :last_seen_error) == -Inf
+            @test read!(state, :acceptance_rate) == 0.0
         end
     end
     # Over several states the rate is their mean. From the mode of this target a leapfrog step only gains energy,

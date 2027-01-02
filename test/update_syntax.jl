@@ -6985,9 +6985,24 @@ end
 @kernel mark_free!(v, by) = begin
     v[1] = 10by
 end
+@kernel scale_free!(v, by) = begin
+    v .*= 10by
+end
 @kernel told_parts(a, xs, ys) = begin
     mark!(v) = begin
         v[1] = 10a
+    end
+    # A dotted write is one into the array, also where nothing in the update reads the name after it.
+    scale!(v) = begin
+        v .= 10a .* v
+    end
+    raise!(v; by) = begin
+        v .+= by
+    end
+    raise_twice!(v) = begin
+        for i in 1:2
+            @. v = v + a
+        end
     end
     # The next round reads an entry for the next entry alone.
     sum_up!(v) = begin
@@ -7022,6 +7037,26 @@ end
     end
     marks!() = begin
         mark!(xs)
+    end
+    scales!() = begin
+        scale!(xs)
+    end
+    raises!() = begin
+        raise!(xs; by=ys)
+    end
+    raise_and_sum!(v) = begin
+        v .+= ys
+        a = sum(v)
+    end
+    raises_and_sums!() = begin
+        raise_and_sum!(xs)
+    end
+    raises_twice!() = begin
+        raise_twice!(xs)
+        a = sum(xs)
+    end
+    scales_free!() = begin
+        scale_free!(xs, a)
     end
     sums_up!() = begin
         sum_up!(xs)
@@ -27595,6 +27630,8 @@ end
     # An update that writes by the name of its argument, also where it reads or returns it; that is given a copy; that is handed
     # the state whole; and one that copies onto a record.
     @testset "$name" for (name, expected) in ((:marks!, (1.0, [10.0, 2.0])), (:sums_up!, (1.0, [1.0, 3.0])),
+            (:scales!, (1.0, [10.0, 20.0])), (:raises!, (1.0, [4.0, 6.0])), (:raises_twice!, (7.0, [3.0, 4.0])),
+            (:scales_free!, (1.0, [10.0, 20.0])),
             (:copies!, (1.0, [3.0, 4.0])), (:overwrites!, (1.0, [1.0, 2.0])), (:marks_free!, (1.0, [10.0, 2.0])),
             (:marks_the_callers!, (12.0, [10.0, 2.0])), (:marks_and_sums!, (12.0, [1.0, 2.0])), (:takes_marked!, (1.0, [10.0, 2.0])),
             (:takes_copied!, (1.0, [3.0, 4.0])), (:marks_handed!, (1.0, [10.0, 2.0])),
@@ -27603,6 +27640,18 @@ end
         s = build(name)
         @test Tuple(values(run!(s))) == expected
         @test Tuple(values(transition!(prepare_julia(s)))) == expected
+    end
+end
+
+# Up to 0.1.106 the array had its old value here without a word, if the method read it in the update alone: the second run
+# began with it again.
+@testset "a state that is kept from one run to the next has the write into an argument" begin
+    s = compile_state_transition(UpdateSyntax.told_parts, :raises_and_sums!, (; a=1.0, xs=[1.0, 2.0], ys=[3.0, 4.0]); outputs=(:a,))
+    graph = s.method.graph
+    state = MethodState(graph; (q.name => 0.0 for q in graph.quantities if isnothing(q.kernel))..., xs=[1.0, 2.0], ys=[3.0, 4.0])
+    for (total, xs) in ((10.0, [4.0, 6.0]), (17.0, [7.0, 10.0]))
+        run!(state, s.method)
+        @test read!(state, :a) == total && read!(state, :xs) == xs
     end
 end
 

@@ -53,6 +53,10 @@ gaussian_unit(q, control) = (-dot(q, q) / 2, -q)      # a target that reads no c
 phase(metric; more...) = (; position=POSITION, inverse_mass=mass(metric), control=PRECISION, more...)
 tree(rule, metric; more...) = nuts_tree(; value_and_gradient=TARGET, rule, metric, more...)
 given(out, names) = NamedTuple{names}(map(n -> getproperty(out, n), names))
+# A compiled program against the interpreter. Both make the same trajectory, and a log density can differ in its last digit:
+# the program's `dot` rounds each product and its sum once, and that of BLAS does so on some processors only.
+agree(a, b) = a isa Union{AbstractFloat,AbstractArray{<:AbstractFloat}} ? isapprox(a, b; rtol=1e-12) : a == b
+agree(a::NamedTuple, b::NamedTuple) = keys(a) == keys(b) && all(map(agree, values(a), values(b)))
 
 # The same transition by the package's own method.
 function by_itself(method, z, key; step_size, max_depth, threshold=1000)
@@ -77,7 +81,7 @@ end
             seen = run!(method; key=UInt64(key), step_size)
             @test given(seen, names) == wanted
             @test seen.z == (; wanted.position, z.inverse_mass, z.control)
-            @test given(transition!(compiled; key=UInt64(key), step_size), names) == wanted
+            @test agree(given(transition!(compiled; key=UInt64(key), step_size), names), wanted)
         end
         @test by_itself(plain, z, UInt64(4); step_size=60.0, max_depth=5).diverged
     end
@@ -124,7 +128,7 @@ end
                     @test (out.z.position, out.z.inverse_mass) == (alone.position, alone.inverse_mass)
                     @test keys(out.z) == keys(z)
                     haskey(z, :gradient) &&
-                        @test (out.z.logdensity, out.z.gradient) == (wanted.logdensity, wanted.gradient)
+                        @test agree(out.z.logdensity, wanted.logdensity) && out.z.gradient == wanted.gradient
                     @test (out.trajectories, out.visited, out.states) == (i % 2, leaves, wanted.n_states)
                     carried = deepcopy((; out.z, out.trajectories, out.visited))
                 end

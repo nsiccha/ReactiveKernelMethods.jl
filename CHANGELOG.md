@@ -91,8 +91,8 @@ this file. An entry that breaks something a dependant relies on says
 - `prepare_device(program, prototypes; to = CuArray)` without `storage` now
   works out the storage that a chain needs on the card. It took the number of a
   processor. Where `bindings` has a Julia function and a kernel of the method
-  collects parts of several vectors in a list, a card can need more, and the
-  chains then failed with the number -1, which `device_failure` explains. No
+  collects parts of several vectors in a list, a card can need more. The chains
+  then failed, and `device_failure` said that their storage can have run out. No
   result was wrong. A `storage` that you gave by hand for this reason can go.
 
 ### A variable reassigned around a kernel in an argument of a bound call
@@ -117,9 +117,17 @@ this file. An entry that breaks something a dependant relies on says
 
 - An update that writes into an array argument, as `x[i] = v`, `x .= v` or
   `copy!(x, v)`, writes into the caller's array. Up to 0.1.106 the update had a
-  copy, and the method was refused if anything read the caller's array after the
-  write. Write `add!(x, y)` where a refusal had you write `x = add!(x, y)`; the
-  second form works as before.
+  copy, and the method was refused if nothing in the update read the array after
+  the write, or if anything else did. Write `add!(x, y)` where a refusal had you
+  write `x = add!(x, y)`; the second form works as before.
+- **Another value than before, now Julia's:** up to 0.1.106 the write was lost
+  without an error where the update also read the array after it, as in
+  `r[1] = 9.0; out = sum(r)`, and no line of the method read the caller's array
+  after the call. The array then kept its old value in a `MethodState` that you
+  use for several calls of `run!`, and so did an observer's field that is written
+  once per tree, also on a chain. Now it has the new value, and the next run goes
+  on from that. An update that returns its new array is not affected, nor is a
+  result of `compile_state_transition`, which starts from its inputs at each call.
 - An update can give an argument that holds a named tuple or a random stream
   another value, as `r = (; r..., counter=0)` or `r = q`. The name stands for the
   new value from there on, and the caller's value stays as it is. Up to 0.1.106
@@ -187,18 +195,54 @@ this file. An entry that breaks something a dependant relies on says
   such a state. For a target that never returns `+Inf` the draws are BlackJAX's,
   as before.
 - **Fixed under every rule: a chain that stands at a log density of `+Inf` or
-  NaN now leaves it.** Its caller may have started it there or moved it there.
+  NaN can now leave it.** Its caller may have started it there or moved it there.
   Before, no other state had weight against it, so each transition diverged and
   returned it. It now counts as a start at `-Inf` always has: the first state
   with a finite log density takes the draw. In the tree of
   `nuts_advance_state`, `energy0` is then `+Inf`, which was `-Inf` or NaN.
+- **Fixed: `record_leaves=true` gave NaN in `leaf_weights` for a transition
+  that leaves a start at `-Inf`.** All the probability now stands on the state
+  that became the draw, also for a start at `+Inf` or NaN.
 - **Not changed:** at a state whose gradient is not finite either, each
   transition diverges and returns that state. Give another start.
+- **Not changed: the warm-up of `fixed_dense_method` can fail to leave such a
+  start, also one at `-Inf`.** The step-size rule shortens the step after every
+  transition that fails, so a chain that is still there after about three
+  transitions stays for good, and every transition diverges. Start each chain
+  where the log density is finite.
 - **What changes for you:** for a target that never returns `+Inf`, with starts
   whose log density is not NaN, every draw stays the same to the last bit.
   Export a module or C++ source of NUTS again to get the repair. The text of
   every such export changes. Finish a fit with the export that began it:
   `resume=True` checks the files and refuses another export.
+
+### BRM's minibatch SVI on a GPU
+
+- **A failed runtime check of `brm_svi_fit(...; device=:gpu)` is now raised after
+  the block of iterations in which it failed.** Before, every check called the
+  host from inside the compiled program, in the loop over the stations. The
+  checks of the model's own module still do.
+- The term of the globals is generated from the package's source, also where
+  BRM's Gaussian of an earlier window takes its place. The baseline of the
+  coupling update comes from the station term that the fit already has. Both give
+  the numbers of BRM's own fit as before, within the tolerance of the tests, `1e-9`.
+- **The term of one station can be generated too, and this is switched off.** On a
+  GPU the generated term took 1.2 to 2.1 times as long as the hand-written one,
+  and its derivative needs Enzyme loaded. A fit takes the hand-written one, and
+  there is no public option for the other.
+- Nothing changes in your call. The time of a fit against 0.1.106 is not measured.
+
+### `map` over a tuple, and sizes that the build knows
+
+- `map(f, xs)` over a tuple of known length, with an `f` that calls no method of
+  the state, now works in JAX, as in `xs = map(r -> r.x, records)`. The build
+  writes the call out for each entry. A `map` over an array stays as it was.
+- A condition on the size of an array that is made from sizes is decided when the
+  method is built: `if length(v) > 0` after `v = zeros(0)`. Before, both arms
+  stayed, and JAX refused `v[1]` in the arm that never runs. This holds where
+  every line that gives `v` a value is `zeros`, `ones` or `fill` of sizes.
+- `jax_source` takes a state that holds a record with a part that is `nothing`. It
+  stopped there.
 
 ## 0.1.106
 
