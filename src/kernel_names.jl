@@ -1985,6 +1985,90 @@ function _refuse_without_equations(u, x::_WithoutEquations, f::Symbol, g::Symbol
         "`$e = copy($(x.of))` or `$e = c ? x : y`") * ". If it is a named tuple, give `$e.$g` its value too"))
 end
 
+# ---- An argument that follows a later line -------------------------------
+
+# An argument of an update that stands for a state, or for a named tuple with a field that an equation computes. The update holds
+# the fields that a line can change under it (`_held_followed!`). While none has changed, the held one and the caller's are one
+# value. After the line Julia has the value of the call under the argument's name. Versions before this rule read the new one and
+# said nothing, so a read of the held one is refused, and a later version can give Julia's value.
+struct _Followed
+    name::String                 # the argument as the text has it, `r`, or an entry of it, `r[1]`
+    update::Symbol
+    caller::String               # what the call gave for it
+    state::Bool
+    held::Dict{Symbol,Symbol}    # the quantity that the update holds => the caller's
+    paths::Dict{Symbol,String}   # the same => the field in the text, `r.a`
+end
+# The held quantities whose caller's quantity has changed since the call.
+const _ChangedSince = Set{Symbol}
+function _arguments_that_follow(u::_NameUses, bodies)
+    for x in u.ctx.build.followed
+        known = Dict{Symbol,Vector{Symbol}}(copied => [copied] for copied in keys(x.held))
+        of(n) = get(known, n) do
+            known[n] = Symbol[]
+            known[n] = reduce(union, (of(d) for d in _dependencies(u.ctx, n)); init=Symbol[])
+        end
+        foreach(q -> of(q.name), u.ctx.quantities)
+        foreach(body -> _given_after(u, x, known, _ChangedSince(), body), bodies)
+    end
+end
+_either_given(a::_ChangedSince, b::_ChangedSince) = union(a, b)
+function _given_by_line(u, x::_Followed, behind, at::_ChangedSince, i)
+    reads = Symbol[]
+    _joining(u.ctx, n -> (push!(reads, n); n), _beside_filled(u.ctx, i))
+    _read_of_given(u, x, behind, at, reads)
+    written = Set{Symbol}()
+    _each_write(n -> push!(written, n), i)
+    _each_copy((n, _) -> push!(written, n), i)
+    after = copy(at)
+    for (copied, n) in x.held
+        copied in written && delete!(after, copied)     # the call begins
+        _kernel_affected(u.ctx, n, written, u.whole) && push!(after, copied)
+    end
+    after
+end
+function _read_of_given(u, x::_Followed, behind, at::_ChangedSince, reads)
+    isempty(at) && return
+    for n in reads, copied in get(behind, n, ())
+        copied in at && _refuse_followed(u, x, copied)
+    end
+end
+# The bodies with the caller's quantities in place of the held ones, and without the lines that hold them: where the rule refuses
+# nothing, each read finds the same value in both. So a method computes no field for a copy that nothing reads. One that an
+# expression takes as a part of a whole named tuple stays.
+function _without_held(ctx, bodies::Vector{MethodInstruction})
+    held = Dict{Symbol,Symbol}()
+    foreach(x -> merge!(held, (x::_Followed).held), ctx.build.followed)
+    isempty(held) && return bodies
+    foreach(q -> foreach(n -> delete!(held, n), q.dependencies), ctx.quantities)
+    bodies = MethodInstruction[_unheld(ctx, held, body) for body in bodies]
+    filter!(q -> !haskey(held, q.name), ctx.quantities)
+    empty!(ctx.index)
+    foreach(((i, q),) -> ctx.index[q.name] = i, enumerate(ctx.quantities))
+    bodies
+end
+_of_caller(held, n::Symbol) = haskey(held, n) ? _of_caller(held, held[n]) : n
+_unheld(ctx, held, x::MethodInstruction) = _joining(ctx, n -> _of_caller(held, n), x)
+_unheld(ctx, held, x::Materialize) = Materialize(_of_caller(held, x.quantity))
+_unheld(ctx, held, x::Assign) = haskey(held, x.destination) ? Sequence() : Assign(x.destination, _of_caller(held, x.source))
+function _unheld(ctx, held, x::Union{CopyFields,Publish})
+    kept = [i for i in eachindex(x.destinations) if !haskey(held, x.destinations[i])]
+    isempty(kept) ? Sequence() :
+        _joining(ctx, n -> _of_caller(held, n), typeof(x)(Tuple(x.destinations[i] for i in kept), Tuple(x.sources[i] for i in kept)))
+end
+_unheld(ctx, held, x::Sequence) = Sequence(MethodInstruction[_unheld(ctx, held, i) for i in x.instructions])
+_unheld(ctx, held, x::Choose) = Choose(_of_caller(held, x.condition), _unheld(ctx, held, x.yes), _unheld(ctx, held, x.no))
+_unheld(ctx, held, x::Repeat) = Repeat(_of_caller(held, x.count), _unheld(ctx, held, x.body), x.index)
+_unheld(ctx, held, x::While) = While(_of_caller(held, x.condition), _unheld(ctx, held, x.body),
+    isnothing(x.test) ? nothing : _unheld(ctx, held, x.test))
+function _refuse_followed(u, x::_Followed, copied::Symbol)
+    name, path = x.name, x.paths[copied]
+    line = x.state ? "a line that gives `$(x.caller)` another state" : "a line that changes `$(_said_bare(u.ctx, x.held[copied]))`"
+    throw(ArgumentError("`$(x.update)` reads `$path` after $line. The call gave `$(x.caller)` for `$name`, and in Julia `$name` is " *
+        "still the $(x.state ? "state" : "named tuple") from the call, with the `$path` from before. Here it would be the new value. " *
+        "Read it in a line before that one, as in `before = $path`, or give the update a copy, `copy($(x.caller))`, in the call"))
+end
+
 # ---- The table -----------------------------------------------------------
 
 const _NAMES = (;
@@ -2026,9 +2110,9 @@ const _NAMES = (;
         stream=:elsewhere,
         named_tuple=:elsewhere,
         factor=:built,
-        # A second name from a line is a copy. An argument that stands for a state is not: after `inner = other` in an update
-        # that was told `inner` as `q`, a read of `q.u` gives that of `other`, where Julia has the state from before.
-        state=:built,
+        # A second name from a line is a copy. An argument that stands for a state is not, nor one that stands for a named tuple
+        # with a field that an equation computes: a read after the line is refused.
+        state=_arguments_that_follow,
         function_name=:built,
         unknown=:built,
     ),
@@ -2087,5 +2171,5 @@ function _ask_names!(ctx, bodies, outputs)
     for column in _NAMES, rule in unique(column)
         rule isa Symbol || rule(uses, bodies)
     end
-    MethodInstruction[_without_names(body) for body in bodies]
+    _without_held(ctx, MethodInstruction[_without_names(body) for body in bodies])
 end

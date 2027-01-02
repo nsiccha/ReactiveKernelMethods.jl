@@ -40,6 +40,29 @@ this file. An entry that breaks something a dependant relies on says
 - A loop that only reads its columns, rows or entries, and gives the array no other
   value, is built as before.
 
+### An argument that would follow a later line is refused
+
+- **Breaking:** an update is refused when it is built where it reads one of these
+  after the line. Earlier versions gave another value than Julia, without an error.
+  - A field of an argument that holds a state, after a line gives the caller's name
+    another state: `q.u` after `inner = other`, in an update that is called as
+    `act!(inner)`. It was the `u` of `other`. In Julia `q` is still the old state.
+  - A field of an argument that holds a named tuple which an equation writes out,
+    after a line changes what the field is computed from: `r.a` after `w[1] = 9.0`,
+    with `total = sum(w)`, `e = (; a=total, k=x)` and the call `act!(e)`. It was
+    the new sum. In Julia `r.a` is the sum at the call.
+- **What to write:** for the value of the call, read the field in a line before, as
+  in `before = r.a`, or call `act!(copy(e))`. For the new value, read the caller's
+  name, `inner.u` or `total`. A later version can give the value of the call here.
+- **Breaking:** an update that is called as `act!(inner)`, gives `inner` another state
+  and also writes a field of it, as `q.u = 5.0` or `inner.u = 5.0`, is refused where it
+  reads `q` after any line that gives a name a value or calls an update. That
+  includes methods that were right, as `q.u = 5.0; n = 5; out = q.u; inner = other`.
+  Read the field before such a line.
+- What an equation makes of a state or a phase point follows a write into it, as
+  before: `z.velocity` after `z.momentum = p`. An update that is not refused is built
+  as before. The sampler programs under `generated/samplers` are the same.
+
 ## 0.1.108
 
 ### ReactiveKernels 0.2.538

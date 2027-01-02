@@ -1134,6 +1134,89 @@ end
     end
 end
 
+# In Julia an argument is what the call gave until the update ends. Here one that stands for a state, or for a named tuple with a
+# field that an equation computes, has the caller's quantities under it, and a read after a line that changes them is refused.
+@testset "a state that an argument holds, and a line that gives the caller's name another, $kind" for kind in ("weighed", "point")
+    equations = "inner = $kind(a, b)\nother = $kind(b, a)\n"     # `inner.u` is 1.5 and `inner.total` 6.5, `other.u` is 0.5
+    act(body, head="q") = "act!($head) = begin\n$body\nend"
+    right(value, update, call="act!(inner)") = @test gives_out(value, equations * update, call)
+    refused(read, update, call="act!(inner)"; of="inner", by="act!", given=equations) = @test_throws "`$by` reads `$read` after a " *
+        "line that gives `$of` another state. The call gave `$of` for `$(first(split(read, '.')))`" of_states(given * update, call)
+    refused("q.u", act("inner = other\nout = q.u"))
+    refused("q.total", act("inner = other\nout = q.total"))
+    refused("q.u", act("if c\ninner = other\nend\nout = q.u"))
+    refused("q.u", act("for i in 1:n\nout += q.u\ninner = other\nend"))
+    refused("q.u", act("inner = c ? other : inner\nout = q.u"))
+    refused("q.u", act("inner = copy(other)\nout = q.u"))
+    refused("q.u", act("inner = other\nt = copy(q)\nout = t.u"))
+    refused("q.u", act("inner = p\nout = q.u", "q, p"), "act!(inner, other)")
+    refused("q.u", act("inner = other\nout = q.u", "; q"), "act!(; q=inner)")
+    refused("q.u", "swap!() = begin\ninner = other\nend\n" * act("swap!()\nout = q.u"))
+    refused("q.u", "reads!(p) = begin\nout = p.u\nend\n" * act("inner = other\nreads!(q)"))
+    refused("p.u", "gives!(p) = begin\ninner = other\nout = p.u\nend\n" * act("gives!(q)"); by="gives!")
+    refused("q.u", act("outer.part = other\nout = q.u"), "act!(outer.part)"; of="outer.part",
+        given="outer = holder(a, b)\nother = weighed(b, a)\n")
+    # The update would need a copy for the one line, and the caller's state for the other.
+    for write in ("q.u = 5.0", "inner.u = 5.0")
+        @test_throws "`act!` gives `inner` another value, and reads its argument `q` after that" of_states(equations *
+            act("$write\ninner = other\nout = q.u"), "act!(inner)")
+    end
+    # A write into the state reaches both names, and what an equation makes of it follows.
+    right(0.5, act("copy!(inner, other)\nout = q.u"))
+    right(10.0, act("inner.u = 5.0\nout = q.total"))
+    right(10.0, act("q.u = 5.0\nout = inner.total"))
+    # Nothing reads the argument after the line, or the caller's name is read.
+    right(1.5, act("out = q.u\ninner = other"))
+    right(5.0, act("q.u = 5.0\nout = q.u\ninner = other"))
+    right(0.5, act("inner = other\nout = inner.u"))
+    right(2.0, act("out += q.u\ninner = other"), "act!(inner)\nact!(inner)")
+    right(1.5, act("inner = other\nout = q"), "act!(inner.u)")
+    right(1.5, act("inner = other\nout = q.s.u"), "act!((; s=inner))")
+    # What the words propose.
+    right(1.5, act("before = q.u\ninner = other\nout = before"))
+    right(1.5, act("inner = other\nout = q.u"), "act!(copy(inner))")
+    right(6.5, act("inner = other\nout = q.total"), "act!(copy(inner))")
+end
+@testset "a computed field of a named tuple that an argument holds" begin
+    sums = "total = sum(w)\ne = (; p=w, a=total, k=x)\n"
+    act(body, head="r") = "act!($head) = begin\n$body\nend"
+    right(update, call="act!(e)"; given=sums) = @test gives_julias_values(call, (:out, :w, :x); updates=given * update)
+    refused(read, changed, update, call="act!(e)"; by="act!", given=sums) = @test_throws "`$by` reads `$read` after a line that " *
+        "changes `$changed`. The call gave `e` for `$(first(split(read, '.')))`" build(given * update, call, (:out, :w, :x))
+    for line in ("w[1] = 9.0", "w = 2 .* w", "w .+= 1.0", "copy!(w, y)", "if c\nw[1] = 9.0\nend", "r.p[1] = 9.0", "copy!(r.p, y)", "stir!()")
+        refused("r.a", "total", "stir!() = begin\nw[1] = 9.0\nend\n" * act("$line\nout = r.a"))
+    end
+    refused("r.k", "x", act("x = 5.0\nout = r.k"))
+    refused("r.p", "w", act("w = 2 .* w\nout = sum(r.p)"))
+    refused("r.a", "total", act("for i in 1:n\nout += r.a\nw[1] = 9.0\nend"))
+    refused("r.a", "total", act("w[1] = 9.0\nif r.a > 9.0\nout = 1.0\nend"))
+    refused("r.a", "total", act("w[1] = 9.0\nt = r\nout = t.a"))
+    refused("r.a", "total", act("q[1] = 9.0\nout = r.a", "r, q"), "act!(e, w)")
+    refused("r.a", "total", "reads!(q) = begin\nout = q.a\nend\n" * act("w[1] = 9.0\nreads!(r)"))
+    refused("q.a", "total", "moves!(q) = begin\nw[1] = 9.0\nout = q.a\nend\n" * act("moves!(r)"); by="moves!")
+    refused("r.a", "twofold", act("w[1] = 9.0\nout = sum(r.a)"); given="twofold = 2 .* w\ne = (; a=twofold, k=x)\n")
+    @test_throws "`act!` reads `r[1].a` after a line that changes `total`" build(sums * act("w[1] = 9.0\nq = r[1]\nout = q.a"),
+        "act!((e, y))", (:out,))
+    # An update that holds a field still only reads the named tuple.
+    @test_throws "`act!` gives the field `k` of `e` another value" build(sums * act("w[1] = 9.0\nr.k = 5.0\nout = r.k"), "act!(e)", (:out,))
+    # Another field, a read before the line, and the array itself, which has one value under both names.
+    right(act("w[1] = 9.0\nout = r.k"))
+    right(act("y[1] = 9.0\nout = r.a"))
+    right(act("out = r.a\nw[1] = 9.0"))
+    right(act("w[1] = 9.0\nout = r.p[1]"))
+    right(act("r.p[1] = 9.0\nout = w[1]"))
+    # What the words propose, and a second name that a line gives.
+    right(act("before = r.a\nw[1] = 9.0\nout = before"))
+    right(act("w[1] = 9.0\nout = r.a"), "act!(copy(e))")
+    right(act("t = r\nw[1] = 9.0\nout = t.a"))
+    right(act("w[1] = 9.0\nout = r.a"), "act!((; a=total, k=x))")
+    # An update that is built computes no field for a value that nothing reads, and holds none.
+    for body in ("w[1] = 9.0\nout = r.k", "out = r.k\nw[1] = 9.0")
+        text = program_text(build(sums * act(body), "act!(e)", (:out, :w)))
+        @test !occursin("compute total", text) && !occursin("arg_r", text)
+    end
+end
+
 # The equations of `inner = weighed(a, a)` read `a`, and nothing says there for which of the two inputs.
 @testset "a copy of a state that was given one quantity for two inputs" begin
     equations = "inner = weighed(a, a)"

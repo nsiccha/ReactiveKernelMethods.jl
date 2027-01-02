@@ -379,12 +379,15 @@ and a method's name says what the method does:
   stays what the call gave, as in Julia. So does `p` in `act!(p; a=p)`, where
   the call itself made the value and a line assigns `a`. An update that also
   writes into one of the two is refused there.
-- Two arguments still follow a later line where Julia's keep the value of the
-  call, and the build gives no error. One holds a state whose name the update
-  gives another state: after `inner = other` in an update that is called as
-  `act!(inner)`, its argument `q` has the `q.u` of `other`. The other is a named
-  tuple with a field that an equation computes: after a write to what the equation
-  reads, `r.a` is the new value. Read the field in a line before.
+- In Julia an argument keeps the value of the call where a later line gives the
+  caller's name another one. Two arguments cannot do that yet, and a read after
+  such a line is refused when the method is built. One holds a state whose name
+  the update gives another state: `q.u` after `inner = other`, in an update that is
+  called as `act!(inner)`. The other is a named tuple that an equation writes out,
+  as `e = (; a=total, k=x)` with `total = sum(w)`: `r.a` after `w[1] = 9.0`, in an
+  update that is called as `act!(e)`. Read the field in a line before, as in
+  `before = r.a`, or call `act!(copy(e))`. A write into a field of a state is no
+  such line: `q.total` after `inner.u = 5.0` follows the state, as in Julia.
 - `copy!(to, from)`, `copy!!(to, from)` and `copyto!(to, from)` between two
   named tuples of values take the same fields: with other fields the copy is
   refused when the method is built. Where one of the two is a state, the copy
